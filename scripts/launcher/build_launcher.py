@@ -115,10 +115,12 @@ def q(words: list[str] | tuple[str, ...]) -> str:
     return " ".join(shlex.quote(str(w)) for w in words)
 
 
-def compile_argv(obj: str, src: str, out: str, *, diagnostics: bool) -> list[str]:
+def compile_argv(obj: str, src: str, out: str, *, diagnostics: bool, vanilla: bool) -> list[str]:
     flags = [GCC, *ARCH, "-g", "-O2", "-ffunction-sections", "-Wall", *BASE_DEFINES, *INCLUDES]
     if obj in {"nx_input.o", "nx_audio.o", "nx_gpu_timing.o"}:
         flags.insert(flags.index("-Wall") + 1, "-Wextra")
+        if obj == "nx_input.o" and vanilla:
+            flags.append("-DMONO_NX_PERF_EXTRA=1")
         if obj in {"nx_input.o", "nx_gpu_timing.o"} and diagnostics:
             flags += ["-DMONO_NX_PHASE_TIMING=1", "-DMONO_NX_GPU_TIMING=1"]
         if obj == "nx_audio.o" and diagnostics:
@@ -146,6 +148,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True, help="output directory under --workdir")
     ap.add_argument("--profiler", action="store_true", help="also build nx_profiler.o")
     ap.add_argument("--debug-diagnostics", action="store_true", help="enable NX_PHASE/NX_GPU/NX_AUDIO diagnostics")
+    ap.add_argument("--vanilla", action="store_true", help="enable vanilla's extra-present internal calls")
     ap.add_argument("--force", action="store_true", help="remove and recreate the output directory")
     args = ap.parse_args()
 
@@ -177,7 +180,7 @@ def main() -> int:
     for obj in object_names:
         src = source_for[obj]
         dst = f"{obj_container}/{obj}"
-        argv = compile_argv(obj, src, dst, diagnostics=diagnostics)
+        argv = compile_argv(obj, src, dst, diagnostics=diagnostics, vanilla=args.vanilla)
         commands.append(argv)
         objects[obj] = {"source": src, "argv": argv, "path": dst}
 

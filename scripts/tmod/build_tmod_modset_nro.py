@@ -19,8 +19,9 @@ launcher/heap_split.c at that libnx share and enables the 5 s NX_GC memory log; 
 read-only guard pages, logs nouveau_bo_new failures and installs a logging exception handler
 (diagnostic for tmod21-23); "nv_transfermem_mb": N (needs libnx_heap_permille) replaces libnx's
 8 MB nvdrv transfer memory, which tmod21-23 exhausted; "frame_stats": true links
-launcher/frame_stats.c (--wrap=SDL_GL_SwapWindow): a 5 s NX_FPS log of presented frames, frame-time
-classes and nouveau_bo_new churn (it wraps nouveau_bo_new itself unless mesa_guard does).
+launcher/frame_stats.c (called by nx_input's SDL swap wrapper) for NX_FPS
+and launcher/gc_trace.c for opt-in GC pause and slow-frame attribution.
+frame_stats wraps nouveau_bo_new itself unless mesa_guard does.
 LLVM sidecars (<module>-llvm.o) link right after their module object; their absolute
 .rodata pointers go to a writable section, as in vanilla build60+.
 The external SD mod package must stay paired with this NRO; a different MVID
@@ -246,9 +247,14 @@ assert all(name.replace('.', '_').isidentifier() for name in modules)
     'REGISTER_AOT_MODULE(mono_aot_module_' + name.replace('.', '_') + '_info);\n' for name in modules))
 native_config = config.get('native', {})
 assert set(native_config) <= {'libnx_heap_permille', 'gc_stats', 'mesa_guard', 'nv_transfermem_mb', 'frame_stats', 'repo_nx_input', 'real_audio', 'debug_diagnostics', 'profiler'}, 'Unknown native key'
+assert native_config.get('repo_nx_input'), 'tModLoader render modes require the repository input/SDL hooks'
+gc_trace = native_config.get('frame_stats', False)
 main_defines = ['-DMONO_NX_EMBEDDED_BCL=1', '-DMONO_NX_FATAL_DIAG=1']
 if native_config.get('gc_stats'):
     main_defines.append('-DMONO_NX_GC_STATS=1')
+if gc_trace:
+    main_defines.append('-DMONO_NX_GC_TRACE=1')
+    main_defines.append('-I' + str(SCRIPTS / 'launcher'))
 if native_config.get('profiler'):
     main_defines.append('-DMONO_NX_PROFILER=1')
 main_source = SCRIPTS / 'launcher/main_tmod.c'
@@ -342,13 +348,23 @@ if mesa_guard:
     extra_ldflags.append('-Wl,' + ','.join('--wrap=nouveau_mm_' + name
                                           for name in ('create', 'allocate', 'free', 'free_work', 'destroy'))
                         + ',--wrap=nouveau_bo_new')
+if gc_trace:
+    run([COMPILE_MAIN, SCRIPTS / 'launcher/gc_trace.c', NATIVE / 'gc_trace.o',
+         SHARED_INCLUDE], 'compile-gc-trace', NATIVE)
+    added_objects['gc_trace.o'] = NATIVE / 'gc_trace.o'
+    extra_ldflags.append('-Wl,' + ','.join('--wrap=' + symbol for symbol in (
+        'sgen_alloc_obj_pinned', 'sgen_los_alloc_large_inner',
+        'sgen_client_stop_world', 'sgen_client_restart_world',
+        'sgen_memgov_major_collection_start', 'sgen_memgov_major_collection_end')))
 if native_config.get('frame_stats'):
     frame_defines = [] if mesa_guard else ['-DMONO_NX_FRAME_STATS_BO_WRAP=1']
+    if gc_trace:
+        frame_defines.append('-DMONO_NX_GC_TRACE=1')
     run([COMPILE_MAIN, SCRIPTS / 'launcher/frame_stats.c',
          NATIVE / 'frame_stats.o', *frame_defines, SHARED_INCLUDE], 'compile-frame-stats', NATIVE)
     added_objects['frame_stats.o'] = NATIVE / 'frame_stats.o'
-    extra_ldflags.append('-Wl,--wrap=SDL_GL_SwapWindow' + ('' if mesa_guard else ',--wrap=nouveau_bo_new')
-                         + ',--wrap=FNA3D_DrawIndexedPrimitives,--wrap=FNA3D_DrawInstancedPrimitives'
+    extra_ldflags.append('-Wl,' + ('' if mesa_guard else '--wrap=nouveau_bo_new,')
+                         + '--wrap=FNA3D_DrawIndexedPrimitives,--wrap=FNA3D_DrawInstancedPrimitives'
                          + ',--wrap=FNA3D_DrawPrimitives')
 if native_config.get('repo_nx_input'):
     mono_inc = '/mono-nx/dotnet_runtime/artifacts/bin/mono/libnx.arm64.Debug/include/mono-2.0'
@@ -359,18 +375,21 @@ if native_config.get('repo_nx_input'):
         '-DDLSHIM_SDL2=1', '-DDLSHIM_SDL2_IMAGE=1', '-DDLSHIM_OPENGL=1',
         '-DDLSHIM_FNA3D=1', '-DDLSHIM_FNA=1', '-DDLSHIM_STUBS=1', '-DDLSHIM_SDL3=1',
         '-DU_DISABLE_RENAMING=1', '-DMONO_NX_SDL_BUTTON_WRAP=1', '-DMONO_NX_SWKBD=1',
+        '-DMONO_NX_PERF_EXTRA=1',
         '-I/work/native/shared', '-I/mono-nx/native/shared',
         '-I/mono-nx/native/shared/third_party/ini', '-I' + mono_inc, '-I/mono-nx/icu/libnx/include',
         '-I/opt/devkitpro/libnx/include', '-I/opt/devkitpro/portlibs/switch/include',
         '-I/opt/devkitpro/portlibs/switch/include/SDL2', '-I/fna-install/include',
         '-c', '/work/native/shared/nx_input.c', '-o', NATIVE / 'nx_input.o'
     ]
+    if native_config.get('frame_stats'):
+        nx_input_flags.append('-DMONO_NX_TMOD_FRAME_STATS=1')
     if native_config.get('debug_diagnostics'):
         nx_input_flags.extend(['-DMONO_NX_PHASE_TIMING=1', '-DMONO_NX_GPU_TIMING=1'])
     run(nx_input_flags, 'compile-nx-input', NATIVE)
     object_overrides['nx_input.o'] = NATIVE / 'nx_input.o'
     # tModLoader's FNA reads buttons straight from SDL; nx_input.c handles Plus+Minus there.
-    extra_ldflags.append('-Wl,--wrap=SDL_GameControllerGetButton')
+    extra_ldflags.append('-Wl,--wrap=SDL_GameControllerGetButton,--wrap=SDL_GL_SwapWindow,--wrap=SDL_GL_DeleteContext')
     # The Switch keyboard for text boxes (MONO_NX_SWKBD) runs when an SDL_PollEvent drain
     # ends. Debug and profiler builds already wrap SDL_PollEvent for frame timing.
     if not any('--wrap=SDL_PollEvent' in flag for flag in config.get('extra_ldflags', [])):

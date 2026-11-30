@@ -54,8 +54,6 @@ HOST_FNA3D = {
     "commit": "1ac4231ed9f0cfa1211e46b27dc8fb4ef3830eb8",
     "mojoshader_commit": "abdc80360c1d4560ab8f356035dcd53ae6e9b87f",
 }
-# The FNA the tModLoader patch chain (scripts/tmod/base_dlls.py) makes from the pinned release.
-TMOD_SHARED_AUDIO_FNA_SHA256 = "a24a7545293b5b2d351544ab4a7fa3f5f739e00df02714b3c5a3c352b0767678"
 # Terraria releases whose Content/ tModLoader builds accept (tModLoader 2026.7 targets 1.4.4.9;
 # 1.4.5 Content loads with it too).
 TMOD_CONTENT_VERSIONS = re.compile(r"1\.4\.4\.9|1\.4\.5\.\d+")
@@ -66,7 +64,7 @@ TMOD_RUNTIME_COMMIT = "1951b2f6811085f8d7fa5977feb67feb4954c0ab"
 TMOD_BASE_MODSET = ROOT / "scripts/tmod/base_modset.json"
 # Decoders tModLoader loads mod audio with, and the save encryption: AOT-compiled with every set.
 # Interpreted, each player or achievement save stalls 1-2 s in NxCrypto.
-TMOD_EXTRA_AOT = ("NxCrypto.dll", "NVorbis.dll", "MP3Sharp.dll")
+TMOD_EXTRA_AOT = ("NxCrypto.dll", "NxPerformance.dll", "NVorbis.dll", "MP3Sharp.dll")
 # MONO_INLINELIMIT for every LLVM module a mod build compiles (Mono's LLVM AOT default is 30).
 # In run 41, out-of-line managed callees of 30-59 IL bytes held 4.4% of the game thread.
 TMOD_AOT_INLINE_LIMIT = 60
@@ -78,7 +76,6 @@ BEHAVIOR_WRAPS = [
     "SDL_CloseAudioDevice", "nwindowDequeueBuffer", "nwindowQueueBuffer", "nwindowSetSwapInterval",
     "nwindowConfigureBuffer",
 ]
-GAME_DLLS = ["Terraria.exe", "FNA.dll", "ReLogic.dll", "Newtonsoft.Json.dll", "NxCrypto.dll", "NxInputDiag.dll"]
 TMOD_WARNING = """\
 tModLoader (experimental) build notes:
 - In-world Fargo's Souls ran at a median of about 55 fps on hardware (v16, run 42); with all 11 mods, v17 averaged 33 fps in-world (run 44).
@@ -603,6 +600,8 @@ def tmod_variant_key(base: Path, mods: list[str], sources: dict[str, dict], prof
         ROOT / "scripts/tmod/launcher/main_tmod.c",
         ROOT / "scripts/tmod/launcher/link-arguments.txt",
         ROOT / "scripts/tmod/launcher/frame_stats.c",
+        ROOT / "scripts/tmod/launcher/gc_trace.c",
+        ROOT / "scripts/tmod/launcher/gc_trace.h",
         ROOT / "scripts/tmod/launcher/heap_split.c",
         ROOT / "scripts/tmod/launcher/mesa_guard.c",
         ROOT / "scripts/native/compile_main.sh",
@@ -897,7 +896,9 @@ def tmod_dlls_dir(release_hash: str, workdir: Path, tc: tclib.Toolchain) -> Path
     """Where tmod_dlls_stage puts the patched assemblies of this release, tools and toolchain."""
     from scripts.tmod.base_dlls import CHAIN_TOOLS, tool_digest
     key = {"release": release_hash, "tools": {name: tool_digest(name) for name in CHAIN_TOOLS},
-           "sources": source_shas(ROOT / "scripts/tmod/base_dlls.py"), "toolchain": tc.digests("dotnet", "cecil")}
+           "sources": source_shas(ROOT / "scripts/tmod/base_dlls.py", ROOT / "scripts/performance/build_runtime.py",
+                                  *sorted((ROOT / "managed/nx_performance").glob("*.*"))),
+           "toolchain": tc.digests("dotnet", "cecil")}
     return workdir / "tmod" / f"dlls-{stage_key(key)}"
 
 
@@ -914,9 +915,6 @@ def tmod_dlls_stage(release: Path, release_hash: str, workdir: Path, tc: tclib.T
     shutil.rmtree(partial, ignore_errors=True)
     hashes = build_base_dlls(release, partial, dotnet=tc.path("dotnet") / "dotnet",
                              cecil=tc.path("cecil") / "Mono.Cecil.dll", tools=workdir / "tools")
-    if hashes["FNA.dll"] != TMOD_SHARED_AUDIO_FNA_SHA256:
-        raise SystemExit(f"the patched FNA.dll is {hashes['FNA.dll'][:16]}, not the validated shared-audio "
-                         f"build {TMOD_SHARED_AUDIO_FNA_SHA256[:16]}")
     write_json(partial / "dlls.json", {"release": TMOD_RELEASE["version"], "release_hash": release_hash, "sha256": hashes})
     shutil.rmtree(out, ignore_errors=True)
     partial.rename(out)
@@ -946,7 +944,8 @@ def tmod_base_stage(release: Path, release_hash: str, dlls: Path, content: dict,
     # The RomFS ships the romfs:/-patched FNA; builds replace it with the compiled shared-audio one.
     record = base_romfs.stage_romfs(release, content["content"], runtime / "framework", runtime / "corelib",
                                     {"tModLoader.dll": dlls / "tModLoader.dll", "FNA.dll": dlls / "console/FNA.dll",
-                                     "NxCrypto.dll": dlls / "NxCrypto.dll", "TerrariaHooks.dll": dlls / "TerrariaHooks.dll"},
+                                     "NxCrypto.dll": dlls / "NxCrypto.dll", "NxPerformance.dll": dlls / "NxPerformance.dll",
+                                     "TerrariaHooks.dll": dlls / "TerrariaHooks.dll"},
                                     partial / "romfs")
     if record["content"]["tree_sha256"] != content_hash:
         raise SystemExit(f"{content['content']} changed while it was copied; start the build again")
@@ -1015,6 +1014,7 @@ def seed_tmod_input(out: Path, mods: list[str], staged: Path | None, sources: di
         config = {**base_config, "mod": "", "additional_mods": [], "mod_libraries": [], "label": "no mods",
                   "replacements": {srm: base_config["replacements"][srm]}}
     shutil.copy2(dlls / "FNA.dll", inputs / "FNA.dll")
+    shutil.copy2(dlls / "NxPerformance.dll", inputs / "NxPerformance.dll")
     config["extra_aot"] = [*base_config["extra_aot"], *TMOD_EXTRA_AOT]
     config["llvm_modules"] = sorted(llvm_modules)
     config["aot_workers"] = 1
@@ -1126,7 +1126,7 @@ def build_vanilla(game_dir: Path, *, workdir: Path, out_root: Path, profile: str
         aot = aot_stage(romfs_hash, workdir, tc, stamps, info)
         phase("Building the launcher")
         launcher = launcher_stage(workdir, workdir / "vanilla" / f"launcher-{profile}", tc, profile,
-                                  stamps / f"launcher-{profile}.json", info)
+                                  stamps / f"launcher-{profile}.json", info, vanilla=True)
         phase("Linking")
         native = native_stage(workdir, romfs_hash, aot, launcher, tc, profile, stamps, info)
         phase("Packaging")
@@ -1200,6 +1200,9 @@ def patch_stage(game_dir: Path, workdir: Path, tc: tclib.Toolchain, stamps: Path
         *sorted((ROOT / "scripts/patch_vanilla").glob("*.cs")),
         ROOT / "scripts/patch_vanilla/PatchVanilla.csproj",
         ROOT / "scripts/patch_vanilla/run.py",
+        *sorted((ROOT / "scripts/performance").glob("*.cs")),
+        ROOT / "scripts/performance/build_runtime.py",
+        *sorted((ROOT / "managed/nx_performance").glob("*.*")),
         *sorted((ROOT / "managed/nx_crypto").glob("*.cs*")),
         *sorted((ROOT / "managed/nx_input_diag").glob("*.cs*")),
     ]
@@ -1264,7 +1267,8 @@ def aot_stage(romfs_hash: str, workdir: Path, tc: tclib.Toolchain, stamps: Path,
                                ROOT / "scripts/prepare_aot/PrepareAot.csproj"),
         "toolchain": tc.digests("sdk", "runtime", "aot-compiler", "framework-aot", "cecil", "dotnet"),
         "image": image_id(BUILD_IMAGE),
-        "llvm_modules": ["Terraria", "FNA"],
+        "llvm_modules": ["Terraria", "FNA", "NxPerformance"],
+        "llvm_inline_limit": 60,
     }
     stamp = stamps / "aot.json"
     if not stage_cached("aot", stamp, key, [aot / "build-manifest.json"]):
@@ -1279,8 +1283,10 @@ def aot_stage(romfs_hash: str, workdir: Path, tc: tclib.Toolchain, stamps: Path,
                "--corelib-dir", "/toolchain/runtime/corelib", "--runtime-dir", "/toolchain/runtime/framework",
                "--cross-compiler", "/mono-nx/dotnet_runtime/artifacts/bin/mono/linux.x64.Debug/cross/linux-x64/libnx-arm64/mono-aot-cross",
                "--llvm-compiler-dir", "/toolchain/aot-compiler",
+               "--llvm-inline-limit", str(key["llvm_inline_limit"]),
                "--cecil-path", "/toolchain/cecil/Mono.Cecil.dll", "--dotnet", "/toolchain/dotnet/dotnet",
                "--framework-aot", "/toolchain/framework-aot",
+               "--extra-module", "NxPerformance.dll",
                *(arg for module in key["llvm_modules"] for arg in ("--llvm-module", module)), "--jobs", "3"]
         run(cmd, heavy=True)
         write_stamp(stamp, key)
@@ -1289,10 +1295,12 @@ def aot_stage(romfs_hash: str, workdir: Path, tc: tclib.Toolchain, stamps: Path,
     return aot
 
 
-def launcher_stage(workdir: Path, out: Path, tc: tclib.Toolchain, profile: str, stamp: Path, info: dict | None = None) -> Path:
+def launcher_stage(workdir: Path, out: Path, tc: tclib.Toolchain, profile: str, stamp: Path,
+                   info: dict | None = None, *, vanilla: bool = False) -> Path:
     """Build the launcher objects into `out`, which must be under `workdir` (mounted as /build)."""
     key = {
         "profile": profile,
+        "vanilla": vanilla,
         "sources": source_shas(ROOT / "scripts/launcher/build_launcher.py"),
         "native": tree_hash(ROOT / "native"),
         "toolchain": tc.digests("sdk", "mono-nx-native", "native-deps"),
@@ -1301,6 +1309,8 @@ def launcher_stage(workdir: Path, out: Path, tc: tclib.Toolchain, profile: str, 
     if not stage_cached(f"launcher ({profile})", stamp, key, [out / "launcher-build.json"]):
         cmd = [sys.executable, str(ROOT / "scripts/launcher/build_launcher.py"), "--workdir", str(workdir),
                "--toolchain", str(tc.root), "--out", str(out), "--force"]
+        if vanilla:
+            cmd.append("--vanilla")
         if profile == "debug":
             cmd.append("--debug-diagnostics")
         elif profile == "profiler":

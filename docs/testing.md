@@ -66,6 +66,7 @@ tModLoader:
 | Path | Contents |
 | --- | --- |
 | `sd:/mono/log.txt` | Launcher and Mono runtime log for both NROs. It appends across launches, so rename or delete it before a run you want to report. |
+| `sd:/client-crashlog.txt` | Vanilla game's managed exception and stack trace. For a resource-pack failure, include this file, the pack name/version, and whether it failed opening the pack list, applying the pack, or starting with it enabled. Newer builds also mirror the exception as `[NX_CRASH]` in `mono/log.txt`. |
 | `sd:/tModLoader-Logs/` | tModLoader's `client.log` and `environment-client.log`; earlier sessions move to `Old/`. |
 | `sd:/atmosphere/crash_reports/`, `sd:/atmosphere/fatal_reports/` | Atmosphère crash reports. |
 
@@ -94,6 +95,184 @@ about 60 fps in the same starting area and clock profile; worth trying if you
 want the smoothest experience and don't need colored lighting. Not yet
 measured in busier areas, docked, or with a CPU/GPU overclock.
 
+### Stock-clock performance options
+
+Open **Settings → Video → Render Rate** (below Frame Skip). In vanilla,
+the row is available both at the title screen and in a world.
+Press Confirm or tap the row to cycle **Default**, **30 FPS (60 Hz sim)**,
+and **30 FPS + Extra Present**. The selection is saved in
+that target's `config.json` as `NxRenderRate` and takes precedence over
+`render_fps` in `performance.txt`. Returning to Default restores stock
+pacing and leaves your saved Frame Skip setting intact.
+The draw cap is suspended while in-world Settings or the title Video
+screen is open, so menu presses aren't lost between draws. Extra presents
+are disabled in menus.
+
+**Extra Present** copies the previous complete frame on the intervening
+update. It does not interpolate motion or run Terraria's draw code twice.
+Missed slots are dropped. Compare it against plain 30 FPS on the same
+handheld route, leaving the tile cache and zoom unchanged. Use `NX_PHASE`
+in vanilla to check actual updates and draws. In tModLoader, `NX_FPS`
+separates `regular` and `copied` swap counts (window/total); the headline FPS
+includes both, so it is not the full-render rate. `NX_EXTRA` reports captures,
+submissions and drops in both games. These counters do not prove panel scanout.
+
+Other optional settings go in `sd:/mono/performance.txt`, read once per launch.
+With no file, zoom and rendering effects keep their defaults and the saved
+Render Rate still applies. Enable one setting per run before combining them:
+
+```ini
+min_world_zoom=1.33
+render_fps=30
+tile_cache=true
+parallel_lighting=true
+```
+
+- `min_world_zoom` (1.0–2.0, default 1.0): lower bound on effective in-world
+  zoom. Check camera bounds, inventory, touch aiming, and the map; UI scale
+  and saved zoom are unchanged.
+- `render_fps` (30 or 60, default 60): 30 admits one draw per two fixed 60 Hz
+  updates, without changing the saved Frame Skip setting. It does not
+  interpolate frames. Check audio, input, and movement before interpreting FPS;
+  falling below 60 updates/s can make draw cadence dip below 30.
+  The cap forces the scheduler's effective Frame Skip mode to On. Without the
+  cap, Frame Skip On catches up simulation when drawing falls behind; it does
+  not select a 30 Hz rendering cadence.
+- `tile_cache` (default false): GPU-lit 20×20 Dirt/Stone chunks; the native tile
+  batch still determines draw order. The shader smooths lighting differently
+  from native lighting and can retain about 75 MiB of textures. Shimmer,
+  painted, sloped, special and dark tiles use the native path; global mod tile
+  hooks disable the cache. Look for `GPU-lit basic-tile chunk cache hit`, then
+  inspect mining, placing, scrolling across chunks, liquids, and dock changes.
+- `parallel_lighting` (default false): moves audited Color-lighting blur to a
+  worker and joins before publication; only immutable cache snapshots can
+  overlap light gathering. Loaded user mods retain native blur. Scene metrics
+  and all live tile reads stay on the game thread. Look for `LightMap blur ran
+  on worker` before comparing timings.
+
+At stock clocks, keep the same world, location, lighting, quality, and audio
+settings. Capture 60 seconds standing still and 60 seconds moving/fighting;
+compare frame-time spikes and update counts, not only average FPS. Use `NX_PHASE`
+for vanilla and `NX_FPS`/`NX_GC` for tModLoader. Emulator timings do not establish
+Switch performance.
+
+Leave `tile_cache` off for normal play. The first cache-on hardware captures
+(`log90.txt`, `logt46.txt`) showed 39.2 FPS in the first minute of vanilla play
+and 31.5 FPS in the selected Fargo gameplay window, with 19.1% of Fargo frames
+over 50 ms. Several ~28 FPS Fargo windows logged 630 allocations of 1,936 bytes
+per five seconds, matching the size of one chunk's 22×22 RGBA light upload.
+These are not matched cache-off comparisons; use the same NRO and route to
+isolate cache cost.
+
+With `render_fps=30` and the tile cache off, vanilla `log91.txt` recorded
+about 30 draws and 60 updates per second in five consecutive settled
+in-world windows. Fargo `logt47.txt` averaged 29.99 presents/s over 472 s
+after settling, with 0.76% of intervals above 50.5 ms. `NX_FPS` does not count
+simulation updates. The Fargo histogram also puts 46% of intervals in the
+34–50.5 ms bin, so 30 FPS averages do not establish regular individual presents.
+Check display cadence separately before testing 2× interpolation.
+
+For Fargo's Souls at stock handheld clocks, try `min_world_zoom=1.33` with
+plain **30 FPS (60 Hz sim)** and `tile_cache=false`. Disable `traversal_trace`,
+`tile_walk_profile`, and `texture_allocations` outside diagnostic runs. In
+~40-second settled samples near the spawn of `Healthy Ring`, the 1.33× floor
+reduced intervals over 50.5 ms from 20.5% to 0.9%, with both runs averaging
+about 30 swaps/s. On the shared outbound terrain segment (`camera_px` x
+32,000 down to 22,500), the frequency dropped from 10.5% to 2.3%, with both
+runs at 30 swaps/s and worst intervals of 63.5 and 62.1 ms respectively.
+The zoom floor narrows the world view, not the UI. It did not eliminate
+one-off stalls, and the comparison does not cover boss fights or world loading.
+
+The standalone `Second Present` NRO isolates panel cadence; it does not
+interpolate or run Terraria. Use the built-in panel at stock clocks and film
+at 120 or 240 fps. Press A for a 20-second real-only run, wait until the image
+stops changing, then press X for a 20-second alternating run. B cancels a run
+and Plus exits. Green marks a real image; pink marks a copied probe. The
+10-bit serial is read left to right. The alternating run should put green
+and pink images with the same serial on successive refreshes without
+skipping a real image. Send the video and `sd:/log_second_present.txt` before
+relaunching. The log records CPU-side swaps, not panel scanout.
+
+For movement hitches, add `traversal_trace=true` to `performance.txt` and
+restart. With the 30 FPS cap on and the tile cache off, cross the affected
+area, then retrace the same route without reloading. Keep the world, zoom
+and lighting settings fixed. `[NX_TRAVERSE]` records completed operations
+at least 5 ms long with elapsed time and camera position in world pixels.
+It separates on-demand section framing, preframing, tile/wall/black passes,
+lighting, and the synchronous tile, wall, background, item, NPC and projectile
+load entrypoints (`detail` is the asset ID for these). Timings are inclusive;
+do not sum overlapping phases. This trace is off by default.
+
+The renderer split adds `PreDrawTiles` (tModLoader), `TileWalk`/`WallWalk`,
+batch `End` calls, and target bind, clear and restore calls. `TileWalk`
+includes draw preparation, asset loads and any batching work done during the
+walk; batch `End` measures the final flush, not every submission. Target
+restore includes any resolve or waits performed by FNA in that call. These
+are CPU-side elapsed times, not GPU timestamps. Compare the same route with
+tracing off if the extra logging itself appears to affect pacing.
+
+For tModLoader texture allocation investigations, set `texture_allocations=true`
+in `sd:/mono/performance.txt` and restart. Keep `traversal_trace=true` to align
+allocation reports with asset loads, but turn Mono `runtime_logging` back off
+in `sd:/mono/config.ini` when comparing timings. Play through the troublesome
+route, then retrace it without reloading. Send `sd:/mono/log.txt`.
+
+`[NX_TEX_ALLOC]` reports per-site request counts, requested bytes, requests at
+least 8 KiB, and the largest request's size and traversal-clock timestamp in
+each reporting window of at least five seconds. It distinguishes XNB decoded
+and compressed buffers, LZX scratch, mip reads and format conversions, and
+`.rawimg` staging. These are managed payload requests, not live heap bytes,
+native allocations, or an exact count of large-object-space allocations.
+
+The tModLoader XNB decoder reuses one 64 KiB window and two Huffman tables
+after a successful decode. Simultaneous decoders use distinct scratch arrays.
+Eligible decoded XNB buffers also reuse exact-length arrays, with less than
+4 MiB retained idle. The reader owns its buffer until disposal; a custom
+content reader disqualifies that buffer from reuse. `xnb_decoded` counts new
+allocations, not pool hits. Compare traversal hitches on the same
+first-visit route and count major-GC pauses as well as frame intervals over
+50 ms. Decoder request reductions are not a frame-pacing result.
+
+For the Fargo GC trigger capture, use a debug or profiler NRO. Create an
+empty `sd:/mono/gc_trace.txt` and restart; the file's presence enables tracing
+for that launch. Keep GC settings unchanged, leave Extra Present off, and
+leave ordinary logging on but `runtime_logging` off. Send `sd:/mono/log.txt`
+after the same route out and back, and remove the marker before the next
+normal launch.
+
+`NX_GC_TRACE pause` reports major stop-the-world pauses of at least 50 ms,
+collection reasons, and the active pinned or large-object allocation's
+aligned object size and vtable when known. `alloc_type` gives the copied type
+name when available. `slow_frame` uses the same raw ARM tick clock to align
+slow swaps with pauses. Allocation context is not proof that the request
+caused the collection; `alloc=none` means the path was not observed by the
+allocation hooks. The bounded trace can drop records and does not walk stacks.
+
+For an unattended route with sys-autopilot, use a copy of the player and
+world with autosave disabled. Bind gameplay Left/Right to D-pad Left/Right
+in the copy's input profile, then hold a direction while tapping Jump.
+Check the `camera_px` range: accepted controller requests do not mean the
+player got past the terrain. Capture screenshots between timed legs rather
+than during them. Compare the same camera segment and report first-visit
+and return results separately if the character stalls or follows a
+different route.
+On a stationary spawn control, twelve screenshots taken about three seconds
+apart did not reproduce the 250–400 ms spikes. Long stalls also occurred
+after capture stopped, so do not attribute them to screenshots alone.
+
+In the `Healthy Ring` world-load capture, `major=marksweep-par` did not
+shorten the eight traced pauses over 50 ms (3.46 s total with the original
+settings, 3.47 s with parallel marking). The longest pauses were forced
+serial collections. Do not change the default GC settings on this evidence.
+
+On the same stock-clock Switch and copied world, deferring the sparse
+unloaded-tile lookup's allocation removed the 8 MiB `PosData<ushort>[]`
+request seen in the baseline traces. Four baseline captures had eight
+pauses totaling 3.45–3.46 s during world load; the patched capture had seven
+totaling 2.98 s and still reached gameplay. The longest individual pause
+remained about 490 ms. This is a world-entry improvement, not evidence that
+the patch fixes first-visit rendering hitches.
+
 ## Known issues
 
 Vanilla:
@@ -101,6 +280,12 @@ Vanilla:
 - Hosting a multiplayer game from the Switch is not supported; joining works.
 
 tModLoader (experimental):
+
+- The curated Luminance build registers screen modifiers by stable ascending
+  byte-layer insertion instead of initializing LINQ's default byte comparer.
+  This avoids the null Mono AOT generic context seen in startup crash
+  `01795208815`; it does not change how modifiers run or fix the runtime's
+  generic-context handling for unrelated call sites.
 
 - In-world the LLVM build ran at a median of about 43 fps (run 39), with frame
   drops on lighting cycles and 1-2 s stalls on some saves and menus.

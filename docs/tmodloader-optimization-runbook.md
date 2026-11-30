@@ -804,6 +804,41 @@ redraws tiles, walls and black every frame), Quality = Low gains nothing (Auto i
 already at 0 in crowds), and Frame Skip Off raises fps but slows the game to
 about half speed in that scene.
 
+### Stock-clock experiments
+
+- **Next stock-clock CPU comparison.** Five settled `log91.txt` windows
+  averaged 4.93 ms per update and 14.08 ms per draw. If those costs carry
+  over at one draw per update, vanilla needs at least 2.34 ms back before
+  presentation to reach the 16.67 ms budget; the worst draw was 38.36 ms.
+  Compare White and Color on the same route with cache and cap off. Time
+  the tile and wall target refreshes before changing their cadence.
+  For Fargo, isolate the LLVM AI change with identical managed inputs and
+  mods. The old all-mod crowd profile predates that compiler and the sound
+  limit patch; it cannot tell us their remaining cost.
+
+- **Sound limits.** `SoundLimitPatch.cs` moves the pure `SoundStyle.IsTheSameAs`
+  predicate ahead of `ActiveSound.IsPlaying` in `SoundPlayer.Play_Inner`.
+  Only matching styles query live FAudio state. The original enumeration,
+  count, variant rerolls and stop/refuse decisions are unchanged. This does
+  not cache playback state or replace the separate sound-collector cadence;
+  the savings have not been measured on Switch.
+
+- **Oversized AI methods.** A verbose AOT probe identified `SSA disabled` in
+  `NPC.VanillaAI_Inner` and `Projectile.VanillaAI`. The compiler-only patch
+  leaves the JIT guard intact and moved both actual symbols to the LLVM sidecar.
+  The lowered `Player.Update` bodies have nested exception clauses and still
+  use Mono's native backend. Runtime benefit requires a hardware A/B.
+- **Major GC.** The stock collector already marks concurrently below the
+  soft limit; the governor forces serial collection above it. A two-worker
+  stop-the-world experiment built for ARM64, but Linux-x64 allocation stress
+  executed zero parallel marks and 88 serial fallbacks. Even after separating
+  setup from measurement, pinned nursery objects prevented safe eligibility.
+  The candidates retain the stock heap cap, soft limit and synchronous sweep.
+- **Lighting.** The opt-in worker runs audited blur and joins before publication;
+  it does not move `SceneMetrics`, nearby tile effects, or arbitrary mod code to
+  another thread. `SceneMetrics` touches live tiles and publishes gameplay state;
+  moving it requires a snapshot/publication design preserving that behavior.
+
 ## 2. Hook dispatch (`offline_hooks`): low priority
 
 After its first call, lowered dispatch does not allocate: the `orig` delegate

@@ -37,7 +37,7 @@ PROBLEMATIC_ASSETS = (
     'Images/Tiles_650.xnb',
     'Images/Item_2648.xnb',
 )
-CONSOLE_DLLS = ('tModLoader.dll', 'FNA.dll', 'NxCrypto.dll', 'TerrariaHooks.dll')
+CONSOLE_DLLS = ('tModLoader.dll', 'FNA.dll', 'NxCrypto.dll', 'NxPerformance.dll', 'TerrariaHooks.dll')
 CORELIB = 'System.Private.CoreLib.dll'
 CORELIB_DEST = 'mono/lib_net9.0/' + CORELIB
 

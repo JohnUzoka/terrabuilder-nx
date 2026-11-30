@@ -24,6 +24,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+SHARED_AUDIO_FNA_SHA256 = "a24a7545293b5b2d351544ab4a7fa3f5f739e00df02714b3c5a3c352b0767678"
 
 # name: (source directory, project file, entry assembly)
 TOOLS = {
@@ -78,8 +79,9 @@ def tool_digest(name: str) -> str:
     """Digest of tool `name`'s sources (bin/ and obj/ left out)."""
     source = ROOT / TOOLS[name][0]
     files = sorted(p for p in source.rglob("*") if p.is_file() and not {"bin", "obj"} & set(p.relative_to(source).parts))
-    return hashlib.sha256(b"".join(p.relative_to(source).as_posix().encode() + b"\0" + sha256(p).encode()
-                                   for p in files)).hexdigest()[:12]
+    shared = sorted((ROOT / "scripts/performance").glob("*.cs")) if name == "nxfix" else []
+    return hashlib.sha256(b"".join(p.relative_to(ROOT).as_posix().encode() + b"\0" + sha256(p).encode()
+                                   for p in [*files, *shared])).hexdigest()[:12]
 
 
 def build_tool(name: str, *, dotnet: Path, cecil: Path, tools: Path, release: Path | None = None) -> Path:
@@ -96,6 +98,8 @@ def build_tool(name: str, *, dotnet: Path, cecil: Path, tools: Path, release: Pa
         shutil.rmtree(path, ignore_errors=True)
     shutil.copytree(source, staging, ignore=shutil.ignore_patterns("bin", "obj"))
     flags = NXCRYPTO_FLAGS + [f"-p:PathMap={staging}=/_/repo/{rel}"] if name == "nxcrypto" else []
+    if name == "nxfix":
+        flags.append(f"-p:PerformanceSourceDir={ROOT / 'scripts/performance'}")
     if name == "il_lowering":
         if release is None:
             raise ValueError("il_lowering needs the tModLoader release it compiles against")
@@ -134,6 +138,8 @@ def build_base_dlls(release: Path, out: Path, *, dotnet: Path, cecil: Path, tool
 
     Returns {file name: sha256} for the five outputs plus the console-patched intermediate
     "console/tModLoader.dll"."""
+    from scripts.performance.build_runtime import build_runtime
+
     release, out, tools = release.resolve(), out.resolve(), tools.resolve()
     dotnet, cecil = dotnet.resolve(), cecil.resolve()
     tools.mkdir(parents=True, exist_ok=True)
@@ -159,6 +165,9 @@ def build_base_dlls(release: Path, out: Path, *, dotnet: Path, cecil: Path, tool
         env, work, "patcher_fna")
     shared_fna = work / "FNA.shared-audio.dll"  # the tool writes its receipt next to this
     run([str(dotnet), str(built["patch_tmod_fna"]), str(console_fna), str(shared_fna)], env, work, "patch_tmod_fna")
+    if sha256(shared_fna) != SHARED_AUDIO_FNA_SHA256:
+        raise SystemExit("tModLoader shared-audio FNA does not match the validated intermediate")
+    performance = build_runtime(dotnet=dotnet, fna=shared_fna, tools=tools)
 
     shutil.copyfile(built["nxcrypto"], out / "NxCrypto.dll")
 
@@ -169,15 +178,17 @@ def build_base_dlls(release: Path, out: Path, *, dotnet: Path, cecil: Path, tool
     shutil.copyfile(console_tml, nxfix_in / "tModLoader.dll")
     nxfix_out = work / "tModLoader.nxfix.dll"
     run([str(dotnet), str(built["nxfix"]), str(nxfix_in / "tModLoader.dll"), str(nxfix_out),
-         "--nxcrypto", str(out / "NxCrypto.dll"), "--reference", str(release / "tModLoader.dll")], env, work, "NxFix")
+         "--nxcrypto", str(out / "NxCrypto.dll"), "--reference", str(release / "tModLoader.dll"),
+         "--fna", str(shared_fna), "--fna-out", str(out / "FNA.dll"), "--nxperformance", str(performance)],
+        env, work, "NxFix")
 
     shutil.copyfile(nxfix_out, out / "tModLoader.dll")
-    shutil.copyfile(shared_fna, out / "FNA.dll")
+    shutil.copyfile(performance, out / "NxPerformance.dll")
     shutil.copyfile(release / "Libraries/TerrariaHooks/0.0.0.0/TerrariaHooks.dll", out / "TerrariaHooks.dll")
     (out / "console").mkdir(exist_ok=True)
     shutil.copyfile(console_fna, out / "console/FNA.dll")
     hashes = {name: sha256(out / name)
-              for name in ("tModLoader.dll", "FNA.dll", "NxCrypto.dll", "TerrariaHooks.dll", "console/FNA.dll")}
+              for name in ("tModLoader.dll", "FNA.dll", "NxCrypto.dll", "NxPerformance.dll", "TerrariaHooks.dll", "console/FNA.dll")}
     hashes["console/tModLoader.dll"] = sha256(console_tml)
     shutil.rmtree(work)
     return hashes

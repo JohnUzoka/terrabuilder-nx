@@ -323,12 +323,16 @@ def main() -> int:
     parser.add_argument("--llvm-aot-extra", default="",
                         help="extra comma-separated --aot options for --llvm-module assemblies only, "
                              "e.g. 'llvmopts=-mtriple=aarch64-none-elf -mcpu=cortex-a57,llvmllc=-mcpu=cortex-a57'")
+    parser.add_argument("--llvm-inline-limit", type=int, default=60,
+                        help="Mono IL-byte inline limit for LLVM game modules (framework objects are reused)")
     parser.add_argument("--runtime-metadata-only", action="store_true",
                         help="prepare/validate early runtime metadata using existing objects; do not rebuild or rewrite the header")
     parser.add_argument("--jobs", type=int, default=3)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.llvm_inline_limit < 1:
+        parser.error("--llvm-inline-limit must be positive")
     framework_dir = args.framework_aot.resolve()
     framework_record = load_framework_record(framework_dir)
     framework_files = {Path(m["assembly"]["path"]).name for m in framework_record["modules"]}
@@ -427,7 +431,8 @@ def main() -> int:
         if llvm:
             llvm_dir = args.llvm_compiler_dir.resolve()
             compiler = str(llvm_dir / "mono-aot-cross")
-            module_env = dict(environment, LD_LIBRARY_PATH=str(llvm_dir))
+            module_env = dict(environment, LD_LIBRARY_PATH=str(llvm_dir),
+                              MONO_INLINELIMIT=str(args.llvm_inline_limit))
             llvm_target = output / (source.name + "-llvm.o")
             # LLVM mode writes fixed names (temp.s/.bc/.opt.bc/.o) into temp-path, so each LLVM
             # module needs its own directory: parallel LLVM compiles sharing one clobbered each
@@ -442,6 +447,8 @@ def main() -> int:
                    "--aot=full,interp,static,outfile=" + str(pending) + aot_extra + ",tool-prefix=" + args.tool_prefix,
                    str(source)]
         result = {"assembly": assembly, "command": command, "log": str(log), "optimizations": optimizations}
+        if llvm:
+            result["inline_limit"] = args.llvm_inline_limit
         try:
             if sha256(source) != assembly["sha256"]:
                 raise RuntimeError(f"input changed before compilation: {source}")
