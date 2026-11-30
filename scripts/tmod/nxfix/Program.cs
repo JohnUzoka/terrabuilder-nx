@@ -711,6 +711,10 @@ if (sparseCapacity.OpCode != OpCodes.Ldc_I4 || !Equals(sparseCapacity.Operand, 1
     throw new InvalidOperationException("unexpected sparse lookup construction in " + sparseLoad.FullName);
 sparseCapacity.Operand = 0;
 Console.WriteLine("FIX TileIO.LoadData: grow unloaded-tile lookup only when entries exist");
+
+// 29. World load (WorldLoadGcPatch.cs): inflate the .twld tag into one MemoryStream sized from the
+//     gzip footer instead of one doubling from 1 MiB.
+WorldLoadGcPatch.Apply(module);
 ViewAndPacingPatch.Apply(module, fnaAssembly.MainModule, performanceAssembly.MainModule);
 TileLightingCachePatch.Apply(module, performanceAssembly.MainModule);
 fnaAssembly.MainModule.Mvid = Guid.Empty;

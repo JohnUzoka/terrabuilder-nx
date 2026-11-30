@@ -273,6 +273,19 @@ totaling 2.98 s and still reached gameplay. The longest individual pause
 remained about 490 ms. This is a world-entry improvement, not evidence that
 the patch fixes first-visit rendering hitches.
 
+Sizing the world tag's decompression buffer from the gzip footer
+(`WorldLoadGcPatch.cs`) removed the 16 and 32 MiB buffer allocations. In one
+capture, the world load had five traced pauses totaling 1.97 s, and the load
+took 9.97 s from "Loading World" to "Entering world" (10.68 s before). An
+autosave in the same session completed without an out-of-memory error;
+its five forced majors still caused a 2.7 s frame stall.
+
+Also removing tModLoader's forced `GC.Collect` on world entry
+(`Interface.ResetData`) shortened the first in-world frame from about 1.8 s
+to 1.2 s. The same forced major then ran about 95 s into gameplay instead, as a
+470 ms mid-route hitch, so that collection is kept. While the heap stays above
+SGen's soft limit, removing a collection only moves its pause.
+
 ## Known issues
 
 Vanilla:
