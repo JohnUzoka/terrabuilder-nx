@@ -28,7 +28,8 @@ internal static class PerformanceRuntimeTemplate
         if (_NXPerfInitialized) return;
         _NXPerfInitialized = true;
         _NXPerfMinimumWorldZoom = 1f;
-        _NXPerfRenderFps = 60;
+        // Switch default: 30 full draws plus a copied present; config.json and performance.txt override it.
+        _NXPerfRenderFps = ExtraPresentMode;
         try
         {
             const string path = "sdmc:/mono/performance.txt";
@@ -152,7 +153,7 @@ internal static class PerformanceRuntimeTemplate
     internal static string _NXPerfRenderRateLabel()
     {
         if (_NXPerfRenderFps == ExtraPresentMode) return "Render Rate: 30 FPS + Extra Present";
-        return _NXPerfRenderFps == 30 ? "Render Rate: 30 FPS (60 Hz sim)" : "Render Rate: Default";
+        return _NXPerfRenderFps == 30 ? "Render Rate: 30 FPS (60 Hz sim)" : "Render Rate: 60 FPS";
     }
 
     private static bool _NXPerfCycleRenderRate()

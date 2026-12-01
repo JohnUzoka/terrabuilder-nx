@@ -136,6 +136,30 @@ internal static partial class ViewAndPacingPatch
             nextRow.Next.Next.OpCode == OpCodes.Ldstr && (string)nextRow.Next.Next.Operand == "UI.LightMode_",
             "unexpected title Video Frame Skip row");
 
+        // Video's later rows, its Back row and the row count (num5) all follow the running row
+        // index, so one more increment moves them down together. tModLoader (1.4.4 base) has one
+        // increment fewer: as in stock 1.4.4, its Back row overwrites the Effects row's slot.
+        var instructions = draw.Body.Instructions;
+        var guard = instructions.Single(i => i.OpCode == OpCodes.Ldc_I4 && (int)i.Operand == TitleVideoMenuMode &&
+            IsFieldAccess(i.Previous, OpCodes.Ldsfld, main.FullName, "menuMode") && i.Next.OpCode == OpCodes.Bne_Un);
+        var start = instructions.IndexOf(guard);
+        var end = instructions.IndexOf((Instruction)guard.Next.Operand);
+        var block = instructions.Skip(start).Take(end - start).ToArray();
+        bool IsIncrement(Instruction i, object local) => i.OpCode == OpCodes.Ldloc_S && i.Operand == local &&
+            i.Next.OpCode == OpCodes.Ldc_I4_1 && i.Next.Next.OpCode == OpCodes.Add && i.Next.Next.Next.OpCode == OpCodes.Stloc_S;
+        var increments = block.Count(i => IsIncrement(i, index.Operand) && i.Next.Next.Next.Operand == index.Operand);
+        var back = block.Single(i => i.OpCode == OpCodes.Ldloc_S && i.Operand == index.Operand &&
+            i.Next.OpCode == OpCodes.Stloc_S && i.Next.Operand != index.Operand).Next;
+        var backRow = back.Next.Next;
+        var maxItems = Method(main, ".cctor", "System.Void").Body.Instructions
+            .Single(i => IsFieldAccess(i, OpCodes.Stsfld, main.FullName, "maxMenuItems")).Previous;
+        Require(start < instructions.IndexOf(row) && instructions.IndexOf(nextRow) < end &&
+            increments == (main.Module.Assembly.Name.Name == "Terraria" ? 10 : 9) &&
+            back.Next.OpCode == OpCodes.Ldloc_S && back.Next.Operand == back.Operand && backRow.OpCode == OpCodes.Stloc_S &&
+            block.Any(i => IsIncrement(i, backRow.Operand) && i.Next.Next.Next.Operand != backRow.Operand) &&
+            maxItems.OpCode == OpCodes.Ldc_I4_S && increments + 2 <= (sbyte)maxItems.Operand,
+            "unexpected title Video row count");
+
         var advance = Instruction.Create(OpCodes.Ldloc_S, (VariableDefinition)index.Operand);
         var il = draw.Body.GetILProcessor();
         void Insert(Instruction i) => il.InsertBefore(nextRow, i);

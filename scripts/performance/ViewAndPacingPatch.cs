@@ -140,8 +140,7 @@ internal static partial class ViewAndPacingPatch
         cycleIl.Append(Instruction.Create(OpCodes.Ret));
         PatchRenderRatePreferences(module, main, runtime, save);
         PatchRenderRateMenu(module, runtime["_NXPerfRenderRateLabel"], cycle);
-        if (vanilla)
-            PatchTitleRenderRateMenu(main, runtime["_NXPerfRenderRateLabel"], cycle);
+        PatchTitleRenderRateMenu(main, runtime["_NXPerfRenderRateLabel"], cycle);
 
         // Initialize only after Main.Initialize returns: configuration/graphics/services are
         // ready, and the settings cannot be overwritten by ClientInitialize's saved config.

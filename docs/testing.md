@@ -97,13 +97,23 @@ measured in busier areas, docked, or with a CPU/GPU overclock.
 
 ### Stock-clock performance options
 
-Open **Settings → Video → Render Rate** (below Frame Skip). In vanilla,
-the row is available both at the title screen and in a world.
-Press Confirm or tap the row to cycle **Default**, **30 FPS (60 Hz sim)**,
+Open **Settings → Video → Render Rate** (below Frame Skip). In both games,
+the row is available at the title screen and in a world.
+Press Confirm or tap the row to cycle **60 FPS**, **30 FPS (60 Hz sim)**,
 and **30 FPS + Extra Present**. The selection is saved in
 that target's `config.json` as `NxRenderRate` and takes precedence over
-`render_fps` in `performance.txt`. Returning to Default restores stock
-pacing and leaves your saved Frame Skip setting intact.
+`render_fps` in `performance.txt`. With neither set, both games use
+**30 FPS + Extra Present**. **60 FPS** restores stock pacing and leaves your
+saved Frame Skip setting intact.
+
+Both games also start with the lowest Video settings unless `config.json`
+already has a value for them: Quality Low, Background Off, Lighting White,
+Waves Off, Heat Distortion Off, Storm Effects Off, and Tiles Sway in Wind Off
+(`SettingsDefaultsPatch.cs`). The game writes every Video setting to
+`config.json` when it saves, so an existing `config.json` keeps its choices.
+Render Rate is saved only once it has been picked in the menu, so an existing
+`config.json` without it switches to 30 FPS + Extra Present.
+
 The draw cap is suspended while in-world Settings or the title Video
 screen is open, so menu presses aren't lost between draws. Extra presents
 are disabled in menus.
@@ -131,7 +141,8 @@ parallel_lighting=true
 - `min_world_zoom` (1.0–2.0, default 1.0): lower bound on effective in-world
   zoom. Check camera bounds, inventory, touch aiming, and the map; UI scale
   and saved zoom are unchanged.
-- `render_fps` (30 or 60, default 60): 30 admits one draw per two fixed 60 Hz
+- `render_fps` (30 or 60; used only when `config.json` has no Render Rate):
+  30 admits one draw per two fixed 60 Hz
   updates, without changing the saved Frame Skip setting. It does not
   interpolate frames. Check audio, input, and movement before interpreting FPS;
   falling below 60 updates/s can make draw cadence dip below 30.

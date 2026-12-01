@@ -720,6 +720,7 @@ WorldLoadGcPatch.Apply(module);
 //     of doubling it from 256 bytes on every autosave.
 WorldSaveBufferPatch.Apply(module);
 ViewAndPacingPatch.Apply(module, fnaAssembly.MainModule, performanceAssembly.MainModule);
+ViewAndPacingPatch.ApplySettingsDefaults(module);
 TileLightingCachePatch.Apply(module, performanceAssembly.MainModule);
 fnaAssembly.MainModule.Mvid = Guid.Empty;
 using (var fnaImage = new MemoryStream())
