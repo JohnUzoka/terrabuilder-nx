@@ -194,6 +194,26 @@ runs at 30 swaps/s and worst intervals of 63.5 and 62.1 ms respectively.
 The zoom floor narrows the world view, not the UI. It did not eliminate
 one-off stalls, and the comparison does not cover boss fights or world loading.
 
+A player-driven traversal capture (2026-12-01; Fargo's Souls profiler build,
+stock clocks, zoom 1.0, 30 FPS, no diagnostic traces; about 100 s in a world
+crossing to the edge and down to the lava) had 302 frames of 50 ms or more.
+Classified by the game thread's leaf frames:
+
+| Cause | Frames ≥50 ms | Time over the 33 ms budget |
+|---|---:|---:|
+| Game CPU, almost all in `Main.RenderTiles` (± `RenderBlack`) | 281 | 5.3-6.7 s |
+| Forced serial GC major | 1 | 0.5 s |
+| No profiler samples | 10 | 0.5 s |
+| Synchronous RomFS reads (XNB textures with LZX, XACT wave bank) | 3-9 | 0.4-0.7 s |
+
+`RenderTiles` refreshes the tile render target about 6.7 times per second
+(once every four to five draws at 30 FPS), takes 18 ms (median; p90 22 ms),
+and 39% of those refreshes overflow into a frame of 50 ms or more. Slow frames
+spend 31% of game-thread samples in tile drawing, against 9% in other frames.
+The refresh is single-layer; forced catch-up redraws of several layers in one
+frame were not seen. This is the regular stutter while moving, and it scales
+with the number of visible tiles, which is why `min_world_zoom=1.33` cuts it.
+
 The standalone `Second Present` NRO isolates panel cadence; it does not
 interpolate or run Terraria. Use the built-in panel at stock clocks and film
 at 120 or 240 fps. Press A for a 20-second real-only run, wait until the image
