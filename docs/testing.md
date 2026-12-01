@@ -278,13 +278,34 @@ Sizing the world tag's decompression buffer from the gzip footer
 capture, the world load had five traced pauses totaling 1.97 s, and the load
 took 9.97 s from "Loading World" to "Entering world" (10.68 s before). An
 autosave in the same session completed without an out-of-memory error;
-its five forced majors still caused a 2.7 s frame stall.
+it had five forced majors totaling 2.4 s.
 
 Also removing tModLoader's forced `GC.Collect` on world entry
 (`Interface.ResetData`) shortened the first in-world frame from about 1.8 s
 to 1.2 s. The same forced major then ran about 95 s into gameplay instead, as a
 470 ms mid-route hitch, so that collection is kept. While the heap stays above
 SGen's soft limit, removing a collection only moves its pause.
+
+Autosave (same Switch, world, and route; one run per build; frames of
+100 ms or longer from about 15 s before "Saving world data" to 15 s after
+"Saving modded world data"):
+
+| Build | Forced majors | Frames ≥100 ms |
+|---|---:|---:|
+| Before | 5, 2.40 s | 16, 8.6 s |
+| Tile/wall save buffer sized up front | 3, 1.42 s | 16, 8.1 s |
+| Also player and world saves on their own threads | 3, 1.41 s | 24, 11.4 s |
+
+Sizing `TileIO`'s save buffer up front (`WorldSaveBufferPatch.cs`) removed
+the 8 MiB doubling steps that started two of the majors; the remaining
+tile/wall collection starts at the presized buffer or the 10 MB copy.
+Most of the stall is not traced GC: the longest frames (1.3-2.7 s) fall
+between "Backing up player file" and "Saving world data", and
+`LightingEngine.ProcessArea` takes up to 1.7 s instead of about 12 ms while
+the world saves. Player-only saves do not stall. Running the save callbacks
+on dedicated threads instead of the thread pool did not help, so thread-pool
+starvation is not the cause; that change was dropped. The next step is a
+main-thread profile during an autosave.
 
 ## Known issues
 

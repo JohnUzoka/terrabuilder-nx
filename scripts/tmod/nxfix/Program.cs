@@ -715,6 +715,10 @@ Console.WriteLine("FIX TileIO.LoadData: grow unloaded-tile lookup only when entr
 // 29. World load (WorldLoadGcPatch.cs): inflate the .twld tag into one MemoryStream sized from the
 //     gzip footer instead of one doubling from 1 MiB.
 WorldLoadGcPatch.Apply(module);
+
+// 30. World save (WorldSaveBufferPatch.cs): size TileIO's tile/wall data MemoryStream up front instead
+//     of doubling it from 256 bytes on every autosave.
+WorldSaveBufferPatch.Apply(module);
 ViewAndPacingPatch.Apply(module, fnaAssembly.MainModule, performanceAssembly.MainModule);
 TileLightingCachePatch.Apply(module, performanceAssembly.MainModule);
 fnaAssembly.MainModule.Mvid = Guid.Empty;
