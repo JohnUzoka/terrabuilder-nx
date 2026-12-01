@@ -299,24 +299,42 @@ SGen's soft limit, removing a collection only moves its pause.
 
 Autosave (same Switch, world, and route; one run per build; frames of
 100 ms or longer from about 15 s before "Saving world data" to 15 s after
-"Saving modded world data"):
+"Saving modded world data"). The first three runs had `traversal_trace=true`
+in `performance.txt`:
 
-| Build | Forced majors | Frames ≥100 ms |
-|---|---:|---:|
-| Before | 5, 2.40 s | 16, 8.6 s |
-| Tile/wall save buffer sized up front | 3, 1.42 s | 16, 8.1 s |
-| Also player and world saves on their own threads | 3, 1.41 s | 24, 11.4 s |
+| Build | `traversal_trace` | Forced majors | Frames ≥100 ms |
+|---|---|---:|---:|
+| Before | on | 5, 2.40 s | 16, 8.6 s |
+| Tile/wall save buffer sized up front | on | 3, 1.42 s | 16, 8.1 s |
+| Also player and world saves on their own threads | on | 3, 1.41 s | 24, 11.4 s |
+| Buffer fix, profiler build | on | 3, 1.41 s | 21, 8.2 s |
+| Buffer fix, profiler build | off | 3, 1.41 s | 19, 6.5 s |
 
 Sizing `TileIO`'s save buffer up front (`WorldSaveBufferPatch.cs`) removed
 the 8 MiB doubling steps that started two of the majors; the remaining
 tile/wall collection starts at the presized buffer or the 10 MB copy.
-Most of the stall is not traced GC: the longest frames (1.3-2.7 s) fall
-between "Backing up player file" and "Saving world data", and
-`LightingEngine.ProcessArea` takes up to 1.7 s instead of about 12 ms while
-the world saves. Player-only saves do not stall. Running the save callbacks
-on dedicated threads instead of the thread pool did not help, so thread-pool
-starvation is not the cause; that change was dropped. The next step is a
-main-thread profile during an autosave.
+Running the save callbacks on dedicated threads instead of the thread pool
+did not help, so that change was dropped.
+
+The profiler build's game-thread samples explain the rest. With the
+traversal trace on, 82% of the bytes logged during the save were
+`[NX_TRAVERSE]` lines. stdout goes to `/mono/log.txt` through mono-nx's
+`file_io_redirect`, an append-mode `FILE`, so every buffer flush makes the game
+thread call `fsFileGetSize` and `fsFileWrite`. Those calls wait behind the
+world save's writes: one 2.4 s stall was mostly those two calls, and another
+0.9 s was `StreamWriter.Flush` running in the interpreter. Compare autosave
+runs with the trace off.
+
+With the trace off, the GC majors leave about 1.4 s, and a 4 s run of slow
+frames (up to 1.07 s) remains around "Backing up player file", before the
+world save starts, with no GC pause traced. There the game thread waits on
+newlib's global `malloc` lock (about 1.2 s of samples; 42% under interpreter
+entry trampolines, which allocate call info on every call), on `FastParallel`
+lighting chunks, and on GC thread suspension. The world-save
+thread spends most of that time blocked in `fsFileWrite`. It also runs
+`BackupIO` archiving (Ionic.Zip) in the interpreter. The player save's thread
+is not among the profiler's registered threads, so what it holds during the
+stall is not measured.
 
 ## Known issues
 
