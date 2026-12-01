@@ -219,8 +219,14 @@ batch `End` calls, and target bind, clear and restore calls. `TileWalk`
 includes draw preparation, asset loads and any batching work done during the
 walk; batch `End` measures the final flush, not every submission. Target
 restore includes any resolve or waits performed by FNA in that call. These
-are CPU-side elapsed times, not GPU timestamps. Compare the same route with
-tracing off if the extra logging itself appears to affect pacing.
+are CPU-side elapsed times, not GPU timestamps.
+
+The trace itself causes hitches: each line is written to `/mono/log.txt` on the
+SD card from the game thread. On the same Fargo's Souls route, build and
+settings, 90 s of traversal had 47 frames over 50 ms with `traversal_trace=true`
+and 5 without it. Remove `traversal_trace`, `tile_walk_profile` and
+`texture_allocations` from `performance.txt` after the capture, and do not
+compare hitch counts between traced and untraced runs.
 
 For tModLoader texture allocation investigations, set `texture_allocations=true`
 in `sd:/mono/performance.txt` and restart. Keep `traversal_trace=true` to align
