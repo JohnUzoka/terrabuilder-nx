@@ -62,9 +62,10 @@ TMOD_CONTENT_VERSIONS = re.compile(r"1\.4\.4\.9|1\.4\.5\.\d+")
 TMOD_RUNTIME_COMMIT = "1951b2f6811085f8d7fa5977feb67feb4954c0ab"
 # Baseline mod-set configuration for build_tmod_modset_nro.py; every tModLoader build starts from it.
 TMOD_BASE_MODSET = ROOT / "scripts/tmod/base_modset.json"
-# Decoders tModLoader loads mod audio with, and the save encryption: AOT-compiled with every set.
+# Decoders tModLoader loads mod audio with, the save encryption, and DotNetZip (the world/player
+# tag GZip streams and BackupIO's zip archives): AOT-compiled with every set.
 # Interpreted, each player or achievement save stalls 1-2 s in NxCrypto.
-TMOD_EXTRA_AOT = ("NxCrypto.dll", "NxPerformance.dll", "NVorbis.dll", "MP3Sharp.dll")
+TMOD_EXTRA_AOT = ("NxCrypto.dll", "NxPerformance.dll", "NVorbis.dll", "MP3Sharp.dll", "DotNetZip.dll")
 # MONO_INLINELIMIT for every LLVM module a mod build compiles (Mono's LLVM AOT default is 30).
 # In run 41, out-of-line managed callees of 30-59 IL bytes held 4.4% of the game thread.
 TMOD_AOT_INLINE_LIMIT = 60

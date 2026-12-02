@@ -94,9 +94,13 @@ The debug and profiler profiles collect:
 
   For tModLoader that thread choice is wrong both ways: `--thread main` is the
   libnx entry thread, 100% `svcWaitProcessWideKeyAtomic` while it waits for the
-  game thread, and `--thread extra` mixes every registered thread because
-  `nx_profiler.c` writes no slot bits. Extract the game thread (the first
-  registered extra thread) and analyze that file as the main thread:
+  game thread, and `--thread extra` mixes every registered thread. Profiles
+  record each extra thread's slot (0-15) in flag bits 4-7; earlier profiles had
+  no slot bits and at most 8 extra threads, so short-lived thread-pool work such
+  as the autosave's player save was often not sampled. `analyze_prof.py` does
+  not read the slot bits yet: filter samples on `(flags >> 4) & 15` to keep one
+  thread, or extract the game thread (the first registered extra thread) and
+  analyze that file as the main thread:
   `nx-port-research/tools/split_thread.py prof.bin game.bin 1 Game_Tick <syms>
   <map>`. Even then about 90% of game-thread samples lose their middle frames
   (56-frame cap), so the Draw/Update phase split undercounts and inclusive
@@ -999,6 +1003,16 @@ in `tModLoader.dll` and 49 in FNA; the logs do not name them).
 Super-instructions and tiering stay disabled after an earlier Switch crash;
 isolate that crash before enabling either. For tModLoader, the options live in
 `scripts/tmod/launcher/main_tmod.c`.
+
+In the Fargo's Souls profiler run of 2026-11-30 (stock clocks, trace off,
+90 s of in-world play), the interpreter's self time was 0.3% of game-thread
+samples. Interpreter entry frames appeared in about half of the scanned stacks,
+but scanned frames include stale return addresses (the same inclusive table
+puts `_malloc_r` at 100%), so that count does not measure interpreter cost.
+Interpreted code mattered during the autosave instead: `BackupIO` archiving
+(Ionic.Zip) ran in the interpreter, and interpreter entry trampolines
+allocate call info with `malloc` on every call, which adds to newlib's global
+lock contention (`docs/testing.md`).
 
 ## Withdrawn: vanilla-only input paths
 
