@@ -893,21 +893,23 @@ def tmod_release_hash(release: Path) -> str:
     return tree_hash(release, files)
 
 
-def tmod_dlls_dir(release_hash: str, workdir: Path, tc: tclib.Toolchain) -> Path:
+def tmod_dlls_dir(release_hash: str, workdir: Path, tc: tclib.Toolchain, *, tile_walk_profile: bool = False) -> Path:
     """Where tmod_dlls_stage puts the patched assemblies of this release, tools and toolchain."""
     from scripts.tmod.base_dlls import CHAIN_TOOLS, tool_digest
     key = {"release": release_hash, "tools": {name: tool_digest(name) for name in CHAIN_TOOLS},
            "sources": source_shas(ROOT / "scripts/tmod/base_dlls.py", ROOT / "scripts/performance/build_runtime.py",
                                   *sorted((ROOT / "managed/nx_performance").glob("*.*"))),
-           "toolchain": tc.digests("dotnet", "cecil")}
+           "toolchain": tc.digests("dotnet", "cecil"), "tile_walk_profile": tile_walk_profile}
     return workdir / "tmod" / f"dlls-{stage_key(key)}"
 
 
-def tmod_dlls_stage(release: Path, release_hash: str, workdir: Path, tc: tclib.Toolchain) -> Path:
+def tmod_dlls_stage(release: Path, release_hash: str, workdir: Path, tc: tclib.Toolchain, *,
+                    tile_walk_profile: bool = False) -> Path:
     """The release's tModLoader.dll, FNA.dll and TerrariaHooks.dll patched for the Switch, plus
-    NxCrypto.dll (scripts/tmod/base_dlls.py), in <workdir>/tmod/dlls-<key>."""
+    NxCrypto.dll (scripts/tmod/base_dlls.py), in <workdir>/tmod/dlls-<key>. Profiler builds add the
+    tile_walk_profile probes."""
     from scripts.tmod.base_dlls import build_base_dlls
-    out = tmod_dlls_dir(release_hash, workdir, tc)
+    out = tmod_dlls_dir(release_hash, workdir, tc, tile_walk_profile=tile_walk_profile)
     if (out / "dlls.json").is_file():
         say("tModLoader patches: cached")
         return out
@@ -915,7 +917,8 @@ def tmod_dlls_stage(release: Path, release_hash: str, workdir: Path, tc: tclib.T
     partial = out.with_name(out.name + ".partial")
     shutil.rmtree(partial, ignore_errors=True)
     hashes = build_base_dlls(release, partial, dotnet=tc.path("dotnet") / "dotnet",
-                             cecil=tc.path("cecil") / "Mono.Cecil.dll", tools=workdir / "tools")
+                             cecil=tc.path("cecil") / "Mono.Cecil.dll", tools=workdir / "tools",
+                             tile_walk_profile=tile_walk_profile)
     write_json(partial / "dlls.json", {"release": TMOD_RELEASE["version"], "release_hash": release_hash, "sha256": hashes})
     shutil.rmtree(out, ignore_errors=True)
     partial.rename(out)
@@ -1065,7 +1068,7 @@ def build_tmodloader(tmod_dir: Path, mods: list[str], sources: dict[str, dict], 
     content = tmod_content_source(terraria)
     phase("Patching tModLoader")
     release_hash = tmod_release_hash(tmod_dir)
-    dlls = tmod_dlls_stage(tmod_dir, release_hash, workdir, tc)
+    dlls = tmod_dlls_stage(tmod_dir, release_hash, workdir, tc, tile_walk_profile=profile == "profiler")
     phase("Packing game files")
     base = tmod_base_stage(tmod_dir, release_hash, dlls, content, workdir, tc)
     variant = tmod_variant_key(base, mods, sources, profile, tc)

@@ -12,6 +12,7 @@
   <ItemGroup>
     <Compile Include="TileChunkCache.cs" />
     <Compile Include="LightingWorker.cs" />
+    <Compile Include="TileTargetSplit.cs" />
     <Reference Include="FNA"><HintPath>$(FnaPath)</HintPath><Private>false</Private></Reference>
     <EmbeddedResource Include="$(TileLightingEffect)" LogicalName="NxPerformance.TileLighting.fxb" />
   </ItemGroup>

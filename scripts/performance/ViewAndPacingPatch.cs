@@ -12,7 +12,10 @@ internal static partial class ViewAndPacingPatch
     const string GameName = "Microsoft.Xna.Framework.Game";
     const string Prefix = "_NXPerf";
 
-    public static void Apply(ModuleDefinition module, ModuleDefinition fna, ModuleDefinition helper)
+    // tileWalkProfile installs the tile_walk_profile probes (TileWalkProfilePatch.cs). Profiler builds
+    // only: disabled probes still cost a call per probe per tile and per sprite, 4.6% of each tile
+    // render-target refresh on a Switch Lite at stock clocks (2026-12-01 traversal profile).
+    public static void Apply(ModuleDefinition module, ModuleDefinition fna, ModuleDefinition helper, bool tileWalkProfile = false)
     {
         Require(module.Assembly.Name.Name == "Terraria" || module.Assembly.Name.Name == "tModLoader",
             "expected Terraria or tModLoader");
@@ -156,10 +159,13 @@ internal static partial class ViewAndPacingPatch
         ci.Append(Instruction.Create(OpCodes.Call, module.ImportReference(configureCache)));
         if (!vanilla)
         {
-            var profile = PatchTileWalkProfile(module, fna);
-            ci.Append(Instruction.Create(OpCodes.Ldsfld, main.Fields.Single(f => f.Name == "_NXPerfTileWalkProfile")));
-            ci.Append(Instruction.Create(OpCodes.Ldsfld, main.Fields.Single(f => f.Name == "_NXPerfTraversalStart")));
-            ci.Append(Instruction.Create(OpCodes.Call, profile));
+            if (tileWalkProfile)
+            {
+                var profile = PatchTileWalkProfile(module, fna);
+                ci.Append(Instruction.Create(OpCodes.Ldsfld, main.Fields.Single(f => f.Name == "_NXPerfTileWalkProfile")));
+                ci.Append(Instruction.Create(OpCodes.Ldsfld, main.Fields.Single(f => f.Name == "_NXPerfTraversalStart")));
+                ci.Append(Instruction.Create(OpCodes.Call, profile));
+            }
 
             var texture = PatchTextureAllocationDiagnostics(module, fna);
             var textureEnabled = main.Fields.Single(f => f.Name == "_NXPerfTextureAllocations");

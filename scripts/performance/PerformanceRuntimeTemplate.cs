@@ -17,6 +17,8 @@ internal static class PerformanceRuntimeTemplate
     private static uint _NXPerfUpdateSerial;
     private static uint _NXPerfLastDrawSerial;
     private static bool _NXPerfTileCache;
+    // tModLoader: split each scheduled tileTarget refresh over two draws (TileTargetSplitPatch.cs).
+    private static bool _NXPerfTileSplit;
     private static bool _NXPerfParallelLighting;
     private static bool _NXPerfTraversal;
     private static bool _NXPerfTileWalkProfile;
@@ -30,6 +32,7 @@ internal static class PerformanceRuntimeTemplate
         _NXPerfMinimumWorldZoom = 1f;
         // Switch default: 30 full draws plus a copied present; config.json and performance.txt override it.
         _NXPerfRenderFps = ExtraPresentMode;
+        _NXPerfTileSplit = true;
         try
         {
             const string path = "sdmc:/mono/performance.txt";
@@ -64,7 +67,8 @@ internal static class PerformanceRuntimeTemplate
         Console.WriteLine("[NX_PERF] min_world_zoom=" +
             _NXPerfMinimumWorldZoom.ToString("0.00", CultureInfo.InvariantCulture) +
             " render_fps=" + (_NXPerfCapped() ? 30 : 60).ToString(CultureInfo.InvariantCulture) +
-            " extra_present=" + (_NXPerfWantsExtra() ? "true" : "false"));
+            " extra_present=" + (_NXPerfWantsExtra() ? "true" : "false") +
+            " tile_split=" + (_NXPerfTileSplit ? "true" : "false"));
         if (_NXPerfCapped())
             Console.WriteLine("[NX_PERF] fixed 60 Hz updates; effective Frame Skip On; sleep-only FNA waits; draw at most once per two updates");
     }
@@ -97,12 +101,13 @@ internal static class PerformanceRuntimeTemplate
                 else if (value == "60") _NXPerfRenderFps = 60;
                 else Console.WriteLine("[NX_PERF] invalid render_fps; expected 30 or 60");
             }
-            else if (key == "tile_cache" || key == "parallel_lighting" || key == "traversal_trace" ||
+            else if (key == "tile_cache" || key == "tile_split" || key == "parallel_lighting" || key == "traversal_trace" ||
                      key == "tile_walk_profile" || key == "texture_allocations")
             {
                 if (bool.TryParse(value, out bool enabled))
                 {
                     if (key == "tile_cache") _NXPerfTileCache = enabled;
+                    else if (key == "tile_split") _NXPerfTileSplit = enabled;
                     else if (key == "parallel_lighting") _NXPerfParallelLighting = enabled;
                     else if (key == "traversal_trace") _NXPerfTraversal = enabled;
                     else if (key == "tile_walk_profile") _NXPerfTileWalkProfile = enabled;

@@ -84,9 +84,11 @@ string Option(string name) { var i = Array.IndexOf(args, name); return i >= 2 &&
 string reference = Option("--reference");
 string nxCryptoPath = Option("--nxcrypto");
 string fnaPath = Option("--fna"), fnaOutput = Option("--fna-out"), performancePath = Option("--nxperformance");
+// Profiler builds only: the tile_walk_profile probes (ViewAndPacingPatch.Apply).
+bool tileWalkProfile = Array.IndexOf(args, "--tile-walk-profile") >= 2;
 if (args.Length < 2 || nxCryptoPath == null || reference == null || fnaPath == null || fnaOutput == null || performancePath == null)
 {
-    Console.Error.WriteLine("usage: NxFix <console-patched tModLoader.dll> <out.dll> --nxcrypto <NxCrypto.dll> --reference <stock tModLoader.dll> --fna <shared FNA.dll> --fna-out <out FNA.dll> --nxperformance <NxPerformance.dll>");
+    Console.Error.WriteLine("usage: NxFix <console-patched tModLoader.dll> <out.dll> --nxcrypto <NxCrypto.dll> --reference <stock tModLoader.dll> --fna <shared FNA.dll> --fna-out <out FNA.dll> --nxperformance <NxPerformance.dll> [--tile-walk-profile]");
     return 64;
 }
 string input = args[0], output = args[1];
@@ -719,9 +721,12 @@ WorldLoadGcPatch.Apply(module);
 // 30. World save (WorldSaveBufferPatch.cs): size TileIO's tile/wall data MemoryStream up front instead
 //     of doubling it from 256 bytes on every autosave.
 WorldSaveBufferPatch.Apply(module);
-ViewAndPacingPatch.Apply(module, fnaAssembly.MainModule, performanceAssembly.MainModule);
+ViewAndPacingPatch.Apply(module, fnaAssembly.MainModule, performanceAssembly.MainModule, tileWalkProfile);
 ViewAndPacingPatch.ApplySettingsDefaults(module);
+ViewAndPacingPatch.ApplyPaintLookup(module);
 TileLightingCachePatch.Apply(module, performanceAssembly.MainModule);
+// 31. Tile target refresh (TileTargetSplitPatch.cs): draw each scheduled tileTarget refresh over two draws.
+TileTargetSplitPatch.Apply(module, performanceAssembly.MainModule);
 fnaAssembly.MainModule.Mvid = Guid.Empty;
 using (var fnaImage = new MemoryStream())
 {

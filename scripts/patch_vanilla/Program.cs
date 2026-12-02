@@ -37,6 +37,7 @@ static class Program
         VanillaPerformancePatch.Apply(gameAsm.MainModule);
         ViewAndPacingPatch.Apply(gameAsm.MainModule, fnaAsm.MainModule, performance.MainModule);
         ViewAndPacingPatch.ApplySettingsDefaults(gameAsm.MainModule);
+        ViewAndPacingPatch.ApplyPaintLookup(gameAsm.MainModule);
         TileLightingCachePatch.Apply(gameAsm.MainModule, performance.MainModule);
         SetContentMvid(gameAsm); SetContentMvid(relogicAsm); SetContentMvid(fnaAsm);
         var outTerraria=Path.Combine(output,"Terraria.exe"); var outRe=Path.Combine(output,"ReLogic.dll"); var outFna=Path.Combine(output,"FNA.dll");

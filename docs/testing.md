@@ -160,6 +160,15 @@ parallel_lighting=true
   overlap light gathering. Loaded user mods retain native blur. Scene metrics
   and all live tile reads stay on the game thread. Look for `LightMap blur ran
   on worker` before comparing timings.
+- `tile_split` (tModLoader, default true): draws each scheduled tile-layer
+  refresh over two draws (top half, then bottom half and a swap to the new
+  target), so no single frame carries the whole refresh. It needs a second
+  tile target (about 7 MB at 1280×720). `false`, `tile_cache=true` and
+  `Main.drawToScreen` (no render targets) keep the single-draw refresh. Look for
+  `NX_TILESPLIT` in the log; when testing, check the tile layer, display dolls,
+  hat racks and placed or mined tiles while moving fast.
+- `tile_walk_profile` works only in `--profile profiler` builds; other builds
+  do not contain its per-tile probes.
 
 At stock clocks, keep the same world, location, lighting, quality, and audio
 settings. Capture 60 seconds standing still and 60 seconds moving/fighting;
@@ -213,6 +222,23 @@ spend 31% of game-thread samples in tile drawing, against 9% in other frames.
 The refresh is single-layer; forced catch-up redraws of several layers in one
 frame were not seen. This is the regular stutter while moving, and it scales
 with the number of visible tiles, which is why `min_world_zoom=1.33` cuts it.
+
+The same player then drove the same route on a debug build with four changes:
+the tile refresh split over two draws (`tile_split`, `TileTargetSplitPatch.cs`),
+`RenderBlack` moved to the renderCount 1 draw under White and Color lighting
+(`LightingCyclePatch.cs`), boxing-free `TilePaintSystemV2` lookups
+(`PaintLookupPatch.cs`), and the tile-walk probes left out of non-profiler
+builds. In-world, after the first second:
+
+| Run | Frames ≥50 ms | ≥67 ms | ≥100 ms | Mean NX_FPS |
+|---|---:|---:|---:|---:|
+| Before (profiler build, 104 s) | 184/min | 21/min | 9.9/min | 27.9 |
+| After (debug build, 107 s) | 38/min | 7.3/min | 3.4/min | 28.8 |
+
+The baseline was a profiler build, whose sampling and tile-walk probes add some
+cost of their own, so not all of the drop belongs to these changes. The player
+saw no tile, mannequin or hat rack artifacts. The largest remaining frames are
+forced GC majors (two of about 490 ms).
 
 The standalone `Second Present` NRO isolates panel cadence; it does not
 interpolate or run Terraria. Use the built-in panel at stock clocks and film

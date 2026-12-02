@@ -132,9 +132,10 @@ def flat_libraries(release: Path, dest: Path) -> None:
         (dest / name).symlink_to(path.resolve())
 
 
-def build_base_dlls(release: Path, out: Path, *, dotnet: Path, cecil: Path, tools: Path) -> dict:
+def build_base_dlls(release: Path, out: Path, *, dotnet: Path, cecil: Path, tools: Path,
+                    tile_walk_profile: bool = False) -> dict:
     """Write out/{tModLoader,FNA,NxCrypto,TerrariaHooks}.dll and out/console/FNA.dll from the
-    unzipped release.
+    unzipped release. `tile_walk_profile` installs the tile_walk_profile probes (profiler builds).
 
     Returns {file name: sha256} for the five outputs plus the console-patched intermediate
     "console/tModLoader.dll"."""
@@ -179,7 +180,8 @@ def build_base_dlls(release: Path, out: Path, *, dotnet: Path, cecil: Path, tool
     nxfix_out = work / "tModLoader.nxfix.dll"
     run([str(dotnet), str(built["nxfix"]), str(nxfix_in / "tModLoader.dll"), str(nxfix_out),
          "--nxcrypto", str(out / "NxCrypto.dll"), "--reference", str(release / "tModLoader.dll"),
-         "--fna", str(shared_fna), "--fna-out", str(out / "FNA.dll"), "--nxperformance", str(performance)],
+         "--fna", str(shared_fna), "--fna-out", str(out / "FNA.dll"), "--nxperformance", str(performance),
+         *(["--tile-walk-profile"] if tile_walk_profile else [])],
         env, work, "NxFix")
 
     shutil.copyfile(nxfix_out, out / "tModLoader.dll")
