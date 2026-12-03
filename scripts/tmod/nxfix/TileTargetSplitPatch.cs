@@ -15,6 +15,9 @@ using static NxIl;
 // TileCounterType.CustomSolid special points). TileDrawing.NxSwapSolidCaches swaps those with a spare
 // set around each half, so the halves fill the spare set and frames in between keep the previous
 // complete one; after the bottom half the spare set becomes the live one.
+// Tile cracks and the placement preview are drawn over the whole target after the row walk; they are
+// skipped on the top half (TileTargetSplit.Slice == 1), so the bottom half draws them once, after every
+// row exists, instead of twice over the top half.
 // renderNow and out-of-range refreshes cancel a pending split and render in full as before;
 // drawToScreen, tile_cache=true and tile_split=false in performance.txt keep the single-draw refresh.
 static class TileTargetSplitPatch
@@ -142,6 +145,25 @@ static class TileTargetSplitPatch
         var clearSliced = SkipOnSecondHalf(drawing, "NxClearCachedTileDraws", clearCached, MethodAttributes.Private);
         var blackSliced = SkipOnSecondHalf(main, "NxRenderBlackForTilesSliced", blackForTiles, MethodAttributes.Private);
 
+        // Static wrappers that skip a call during the top half; an instance callee's receiver is argument 0.
+        MethodDefinition SkipOnFirstHalf(string name, MethodReference callee, OpCode callOpCode)
+        {
+            var wrapper = new MethodDefinition(name, MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            if (callee.HasThis)
+                wrapper.Parameters.Add(new ParameterDefinition("self", ParameterAttributes.None, callee.DeclaringType));
+            foreach (var p in callee.Parameters) wrapper.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, p.ParameterType));
+            drawing.Methods.Add(wrapper);
+            var il = wrapper.Body.GetILProcessor();
+            var ret = il.Create(OpCodes.Ret);
+            il.Emit(OpCodes.Ldsfld, slice); il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Beq, ret);
+            foreach (var p in wrapper.Parameters) il.Emit(OpCodes.Ldarg, p);
+            il.Emit(callOpCode, callee);
+            il.Append(ret);
+            return wrapper;
+        }
+        MethodDefinition cracksSliced, previewSliced;
+
         // ---- TileDrawing.Draw: rows of the current half; keep the top half's entity caches --------
         {
             var area = draw.Body.Instructions.Single(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference { Name: "GetScreenDrawArea" });
@@ -158,6 +180,15 @@ static class TileTargetSplitPatch
             var clears = draw.Body.Instructions.Where(i => i.Operand == clearCached).ToList();
             Require(clears.Count == 1 && clears[0].OpCode == OpCodes.Call, "TileDrawing.Draw: expected one ClearCachedTileDraws call");
             clears[0].Operand = clearSliced;
+            var cracks = draw.Body.Instructions.Where(i => i.Operand is MethodReference { Name: "DrawTileCracks", DeclaringType.FullName: "Terraria.Main" }).ToList();
+            var previews = draw.Body.Instructions.Where(i => i.Operand is MethodReference { Name: "DrawPreview", DeclaringType.FullName: "Terraria.TileObject" }).ToList();
+            Require(cracks.Count == 2 && cracks.All(c => c.OpCode == OpCodes.Callvirt && c.Operand == cracks[0].Operand)
+                && previews.Count == 1 && previews[0].OpCode == OpCodes.Call && !((MethodReference)previews[0].Operand).HasThis,
+                "TileDrawing.Draw: expected two Main.DrawTileCracks calls and one TileObject.DrawPreview call");
+            cracksSliced = SkipOnFirstHalf("NxDrawTileCracks", (MethodReference)cracks[0].Operand, OpCodes.Callvirt);
+            foreach (var c in cracks) { c.OpCode = OpCodes.Call; c.Operand = cracksSliced; }
+            previewSliced = SkipOnFirstHalf("NxDrawPreview", (MethodReference)previews[0].Operand, OpCodes.Call);
+            previews[0].Operand = previewSliced;
         }
 
         // ---- Main.RenderTiles: target, clear, black and PreDrawTiles of the current half -----------
@@ -296,7 +327,7 @@ static class TileTargetSplitPatch
         InsertBeforeRetarget(elseStart, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, resume));
 
         var problems = new List<string>();
-        foreach (var method in new[] { swap, preDrawSliced, clearSliced, blackSliced, allowed, scheduled, resume, draw, renderTiles, doDraw })
+        foreach (var method in new[] { swap, preDrawSliced, clearSliced, blackSliced, cracksSliced, previewSliced, allowed, scheduled, resume, draw, renderTiles, doDraw })
         {
             if (UnderflowingPops(method, problems).Count != 0 || problems.Count != 0)
                 throw new InvalidOperationException($"{method.FullName}: stack check failed: " + string.Join("; ", problems));
