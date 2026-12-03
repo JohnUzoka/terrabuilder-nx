@@ -160,13 +160,17 @@ parallel_lighting=true
   overlap light gathering. Loaded user mods retain native blur. Scene metrics
   and all live tile reads stay on the game thread. Look for `LightMap blur ran
   on worker` before comparing timings.
-- `tile_split` (tModLoader, default true): draws each scheduled tile-layer
+- `tile_split` (default true in both games): draws each scheduled tile-layer
   refresh over two draws (top half, then bottom half and a swap to the new
   target), so no single frame carries the whole refresh. It needs a second
   tile target (about 7 MB at 1280×720). `false`, `tile_cache=true` and
   `Main.drawToScreen` (no render targets) keep the single-draw refresh. Look for
   `NX_TILESPLIT` in the log; when testing, check the tile layer, display dolls,
-  hat racks and placed or mined tiles while moving fast.
+  hat racks, tile cracks, the placement preview and placed or mined tiles while
+  moving fast. Vanilla (`VanillaTileTargetSplitPatch.cs`) splits the solid tile
+  layer of `Main.RenderToTargets`; walls and non-solid tiles still refresh in
+  full on the same draw as the top half, as 1.4.5.8 stacks them there in every
+  lighting mode. Vanilla split timing has not been measured on hardware.
 - `tile_walk_profile` works only in `--profile profiler` builds; other builds
   do not contain its per-tile probes.
 
@@ -239,6 +243,13 @@ The baseline was a profiler build, whose sampling and tile-walk probes add some
 cost of their own, so not all of the drop belongs to these changes. The player
 saw no tile, mannequin or hat rack artifacts. The largest remaining frames are
 forced GC majors (two of about 490 ms).
+
+Vanilla 1.4.5.8 gets the tile split, `PaintLookupPatch.cs` and the settings
+defaults, but needs neither `LightingCyclePatch.cs` nor `SoundLimitPatch.cs`:
+its `TileDrawingBase.DrawOwnBlacks` (on by default) draws blacks per tile in
+the tile and wall walks, so `Main.RenderBlacks` returns at once and there is no
+separate black target, and `SoundPlayer.GetActiveSoundCount` already compares
+the style before querying FAudio state.
 
 The standalone `Second Present` NRO isolates panel cadence; it does not
 interpolate or run Terraria. Use the built-in panel at stock clocks and film

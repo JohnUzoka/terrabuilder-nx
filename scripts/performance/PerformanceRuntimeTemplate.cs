@@ -17,7 +17,8 @@ internal static class PerformanceRuntimeTemplate
     private static uint _NXPerfUpdateSerial;
     private static uint _NXPerfLastDrawSerial;
     private static bool _NXPerfTileCache;
-    // tModLoader: split each scheduled tileTarget refresh over two draws (TileTargetSplitPatch.cs).
+    // Split each scheduled tileTarget refresh over two draws (tModLoader: TileTargetSplitPatch.cs,
+    // vanilla: VanillaTileTargetSplitPatch.cs).
     private static bool _NXPerfTileSplit;
     private static bool _NXPerfParallelLighting;
     private static bool _NXPerfTraversal;
