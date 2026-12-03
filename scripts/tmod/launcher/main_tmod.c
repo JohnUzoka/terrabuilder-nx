@@ -1,6 +1,8 @@
 #include "core.h"
 #include "nx_input.h"
 #include "nx_runtime_config.h"
+// gc_mode.c: play-time SGen soft heap limit, switched by the patched game.
+void mono_nx_gc_mode_register(void);
 #if defined(MONO_NX_USE_AOT)
 #include <mono/utils/mono-error.h>
 // This lookup is exported by the pinned mono-nx SDK, but not its public headers.
@@ -382,6 +384,7 @@ int main(int argc, char *argv[])
 #endif
     // Mono initializes the internal-call table during mono_jit_init.
     nx_input_register();
+    mono_nx_gc_mode_register();
 #if defined(MONO_NX_USE_ROMFS)
     // Mount RomFS only after external config, ICU, and the Mono BCL have been
     // initialized from SD:/mono. Changing the default device earlier would

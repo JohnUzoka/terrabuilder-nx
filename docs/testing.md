@@ -311,6 +311,57 @@ slow swaps with pauses. Allocation context is not proof that the request
 caused the collection; `alloc=none` means the path was not observed by the
 allocation hooks. The bounded trace can drop records and does not walk stacks.
 
+With the GC trace on, an empty `sd:/mono/heap_census.txt` also takes a heap
+census (`gc_trace.c`): after a serial major collection, at most eight times
+and 45 s apart, the launcher walks the live heap with `mono_gc_walk_heap` while
+the world is still stopped and logs `NX_HEAP_CENSUS` lines with the total, the
+40 largest classes by bytes and the 12 largest single objects. Each walk adds
+its own duration to that pause (about 230 ms for 2.1 million objects).
+
+In a Fargo's Souls census (stock clocks, 2026-12-02, an 8400×2400 world)
+the live heap was 670 MB while SGen counted 814 MB: SGen's heap size counts
+whole major-heap blocks, so the governor saw about 145 MB of fragmentation
+as heap. The world's tile and wall arrays held 327 MB and the map 77 MB.
+Other large items: 119,000 `Item` objects (93 MB; presumably chest slots and
+inventories, which hold an `Item` even when empty), 41,019
+`RuntimeMethodBody` objects with their IL `byte[]`, locals and clauses (about
+50 MB), 380,659 `RuntimeMethodInfo` (23 MB) and 262,524 `HitTileObject`
+(14 MB) preallocated for all 256 player slots. tModLoader's force-JIT passes
+(`Program.ForceLoadAssembly`, `AssemblyManager.JITAssembliesAsync`) are not
+what keeps the reflection objects: a build with both passes removed had the
+same counts, and `JITModsAsync` still logged about 12 s, so that time is not
+JIT work either.
+
+Above the soft limit (712 MB of a 968 MB cap) every major is forced and
+serial: about 490 ms, every 16 MB of growth (roughly every 100 s in play).
+A concurrent major needs the surviving heap below three quarters of the soft
+limit (`sgen-memory-governor.c`: the trigger is the survivors plus a third,
+capped at the soft limit), so with these survivors lowering live data
+shortens each pause, and a higher soft limit is what spaces them out.
+
+tModLoader builds therefore switch the soft limit by mode (`gc_mode.c`,
+`GcModePatch.cs`): while a world is being played it is the heap cap minus
+96 MB (872 MB with a 968 MB cap), so the next major waits for about 60 MB more
+growth instead of 16 MB; on menus, during world loading and generation, and
+while a world or player save runs it is the configured limit (712 MB), the
+setting world loads and saves need. The log shows `NX_GC_MODE ready` with
+both limits, then `NX_GC_MODE play` and `NX_GC_MODE safe` at each switch.
+`NX_GC_MODE off` means `gc_params.txt` sets no cap and soft limit at least
+96 MB apart. Majors above the play limit are still forced and serial; the
+change spaces them out, it does not shorten them.
+
+On hardware (same Switch, world and mods, 2026-12-03), the log showed
+`NX_GC_MODE ready` (872 MB in play, 712 MB otherwise), `play` on entering the
+world and `safe` at each save. In about 310 s of play no major collection ran
+(the census build before it: two in about 280 s); SGen's allocation grew about
+12 MB a minute, so with about 60 MB of allowance the next major would come
+after roughly five minutes of play. The save and quit that followed
+completed without an out-of-memory error. A census at that world load found
+no managed object referencing the 41,022 `RuntimeMethodBody` instances, and
+managed referrers (mostly `RuntimePropertyInfo` accessors) for only about
+55,000 of the 380,663 `RuntimeMethodInfo`: the rest are held from outside the
+managed heap, presumably Mono's reflection cache.
+
 For an unattended route with sys-autopilot, use a copy of the player and
 world with autosave disabled. Bind gameplay Left/Right to D-pad Left/Right
 in the copy's input profile, then hold a direction while tapping Jump.

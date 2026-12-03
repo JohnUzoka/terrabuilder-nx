@@ -394,6 +394,11 @@ if native_config.get('repo_nx_input'):
     # ends. Debug and profiler builds already wrap SDL_PollEvent for frame timing.
     if not any('--wrap=SDL_PollEvent' in flag for flag in config.get('extra_ldflags', [])):
         extra_ldflags.append('-Wl,--wrap=SDL_PollEvent')
+# gc_mode.c switches SGen's soft heap limit between play and loading/saving (GcModePatch.cs in NxFix
+# calls it from every build). It needs the governor's soft_heap_limit and max_heap_size, which are
+# static in sgen-memory-governor.c.obj: the link below uses a copy of the archive with both global.
+run([COMPILE_MAIN, SCRIPTS / 'launcher/gc_mode.c', NATIVE / 'gc_mode.o', SHARED_INCLUDE], 'compile-gc-mode', NATIVE)
+added_objects['gc_mode.o'] = NATIVE / 'gc_mode.o'
 launcher_config = config['launcher_objects']
 assert set(launcher_config) <= {'manifest', 'extra_objects'}, 'Unknown launcher_objects key'
 launcher_manifest = json.loads(Path(launcher_config['manifest']).read_text())
@@ -433,6 +438,11 @@ for value in recorded['LIBS']:
     if value.startswith(str(TMOD_RUNTIME / 'lib') + '/'):
         assert sha(value) == runtime_provenance['libraries'][Path(value).name], f'{value} differs from the base record'
 libraries = list(recorded['LIBS'])
+sgen_archive = str(TMOD_RUNTIME / 'lib/libmonosgen-2.0.a')
+sgen_global = NATIVE / 'libmonosgen-2.0.a'
+run(['aarch64-none-elf-objcopy', '--globalize-symbol=soft_heap_limit', '--globalize-symbol=max_heap_size',
+     sgen_archive, sgen_global], 'globalize-sgen-limits', NATIVE)
+libraries[libraries.index(sgen_archive)] = str(sgen_global)
 index = libraries.index('@AOT@')
 aot_objects = sorted(str(AOT / (name + '.dll.o')) for name in modules)
 for sidecar in sidecars:

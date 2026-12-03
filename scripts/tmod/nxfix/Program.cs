@@ -727,6 +727,9 @@ ViewAndPacingPatch.ApplyPaintLookup(module);
 TileLightingCachePatch.Apply(module, performanceAssembly.MainModule);
 // 31. Tile target refresh (TileTargetSplitPatch.cs): draw each scheduled tileTarget refresh over two draws.
 TileTargetSplitPatch.Apply(module, performanceAssembly.MainModule);
+// 32. GC soft limit by mode (GcModePatch.cs, launcher gc_mode.c): raised in play, configured limit on
+//     menus, while loading and during saves.
+GcModePatch.Apply(module);
 fnaAssembly.MainModule.Mvid = Guid.Empty;
 using (var fnaImage = new MemoryStream())
 {
