@@ -47,7 +47,11 @@ def windows_path(path: Path) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-HELP_HINT = "If you need help, send the Output/logs folder."
+def help_lines(workdir: Path, checks: list[dict] | None = None) -> list[str]:
+    """Save the bug report zip after a failure; the lines say which one file to send."""
+    from terrabuilder_pkg import report  # it imports this module
+    with ui.Spinner("Saving a report for bug reports"):
+        return report.help_lines(workdir, checks)
 
 
 def describe_setup(workdir: Path) -> list[str]:
@@ -61,14 +65,19 @@ def describe_setup(workdir: Path) -> list[str]:
             f"python: {sys.version.split()[0]}", f"work directory: {workdir}"]
 
 
-def write_check_log(checks: list[dict], workdir: Path) -> Path:
-    """Save a failed machine check, with the engine's own report, as Output/logs/<stamp>-check.log."""
-    log = OUT_DIR / "logs" / f"{datetime.datetime.now().strftime('%Y-%m-%d_%H%M%S')}-check.log"
-    lines = [*describe_setup(workdir), ""]
-    lines += [f"{'ok  ' if c['ok'] else 'FAIL'} {c['name']}: {c['detail']}" for c in checks]
+def check_lines(checks: list[dict]) -> list[str]:
+    """Machine checks as a log shows them, with the container engine's own report."""
+    lines = [f"{'ok  ' if c['ok'] else 'FAIL'} {c['name']}: {c['detail']}" for c in checks]
     report = next((c.get("report") for c in checks if c.get("report")), "")
     if report:
         lines += ["", "container engine info:", *("  " + line for line in report.splitlines()[:100])]
+    return lines
+
+
+def write_check_log(checks: list[dict], workdir: Path) -> Path:
+    """Save a failed machine check, with the engine's own report, as Output/logs/<stamp>-check.log."""
+    log = OUT_DIR / "logs" / f"{datetime.datetime.now().strftime('%Y-%m-%d_%H%M%S')}-check.log"
+    lines = [*describe_setup(workdir), "", *check_lines(checks)]
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("\n".join(lines) + "\n")
     return log
@@ -99,7 +108,8 @@ def run_logged(heading: str, log_name: str, failure: str, workdir: Path,
     if not ok:
         ui.write("\n" + ui.red(ui.bold(f"{failure}: ")) + error + "\n\n" + ui.dim("  Last lines of the log:") + "\n")
         ui.write("".join(ui.dim("    " + ui.clip(line, ui.size()[0] - 6)) + "\n" for line in progress.tail(15)))
-        ui.write(f"\n  Full log: {log}\n  {HELP_HINT}\n")
+        ui.write(f"\n  Full log: {log}\n")
+        ui.write("".join(f"  {line}\n" for line in help_lines(workdir)))
         return None
     return result, took, log
 
@@ -511,7 +521,8 @@ class Wizard:
             fixable = all(c["name"] == "toolchain" or c["name"].startswith("image ") for c in failed)
             if set_up or not fixable:
                 lines += ["", "  Fix the items marked " + ui.FAIL + "; docs/BUILDING.md has the setup steps.",
-                          f"  These results are saved in {shown(log)}. {HELP_HINT}"]
+                          f"  These results are saved in {shown(log)}.",
+                          *("  " + line for line in help_lines(self.workdir, checks))]
                 ui.screen("This computer can't build yet", lines, {"enter": "exit"})
                 return False
             fixes = []

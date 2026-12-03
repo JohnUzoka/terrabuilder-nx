@@ -22,7 +22,9 @@ BUILD_WORKDIR = "/mono-nx"
 
 
 def engine() -> str | None:
-    for name in ("podman", "docker"):
+    # TERRABUILDER_ENGINE=docker picks Docker on a machine that has both (Podman is tried first).
+    names = [os.environ["TERRABUILDER_ENGINE"]] if os.environ.get("TERRABUILDER_ENGINE") else ["podman", "docker"]
+    for name in names:
         if shutil.which(name):
             return name
     return None

@@ -14,9 +14,14 @@ XNB assets and hardware logs.
 [terrabuilder.cmd](https://github.com/JohnUzoka/terrabuilder-nx/releases/download/launchers/terrabuilder.cmd)
 from the [Launchers release](https://github.com/JohnUzoka/terrabuilder-nx/releases/tag/launchers),
 put it in an empty folder and double-click it. It sets up WSL with Ubuntu if needed
-(it asks first; this needs administrator rights and maybe a restart), installs Podman,
-git, rsync and Python in Ubuntu, keeps a copy of this repository in Ubuntu's home
-folder up to date and runs `./terrabuilder` there. The folders below appear next to
+(it asks first; this needs administrator rights and maybe a restart, after which it
+opens again by itself), installs Podman, git, rsync and Python in Ubuntu, keeps a copy
+of this repository in Ubuntu's home folder up to date and runs `./terrabuilder` there.
+A new Ubuntu is set up without asking for a Linux user name or password: the launcher
+uses its root account (an Ubuntu you already set up keeps your user). When WSL gets
+less than 12 GB of memory, it offers to raise that in `%UserProfile%\.wslconfig`. Known
+setup problems (virtualization turned off in the firmware, Windows too old, WSL out of
+date) are named with their fix. The folders below appear next to
 `terrabuilder.cmd`: what you put in `Terraria`, `tModLoader` and `Mods` is copied
 into Ubuntu before each run (an empty folder leaves Ubuntu's copy as it is), and
 `Output` is copied back afterwards. Arguments are passed on: `terrabuilder.cmd doctor`
@@ -36,6 +41,13 @@ It does the same without the WSL part: it offers to install what's missing with 
 package manager (`sudo`), keeps a copy of this repository in `~/terrabuilder-nx` and
 copies the folders.
 
+**Getting help**: when something fails, the launcher (or `./terrabuilder`) saves one
+file and shows where it is: `Output/terrabuilder-report-<time>.zip` with the logs, the
+machine check and this computer's details (no game files), or, when the failure comes
+before Ubuntu can run terrabuilder, `Output/logs/<time>-launcher.log`. Attach that one
+file to your bug report. `./terrabuilder report` saves the zip at any time; with a
+Switch SD card mounted it adds the card's `mono/log.txt`.
+
 macOS is not supported: parts of the build run Linux x86-64 programs outside containers
 (the toolchain's .NET SDK prepares tModLoader and its mods), so a Mac needs a Linux
 virtual machine.
@@ -45,7 +57,8 @@ whole build is one command. Docker has to work for your user without `sudo`: if
 `docker info` says "permission denied", run `sudo usermod -aG docker $USER` and
 open a new terminal. Ubuntu's snap version of Docker can't read the builder's
 folders; use `sudo apt install docker.io` or Docker Desktop instead (the machine
-check says which you have).
+check says which you have). With both installed, Podman is used; set
+`TERRABUILDER_ENGINE=docker` to use Docker instead.
 
 ```sh
 ./terrabuilder
@@ -258,8 +271,12 @@ caches .NET 8 under
 payload. Luminance, StructureHelper, Magic Storage, SerousCommonLib and
 AlchemistNPC Lite use recorded compatibility patches for tML 1.4.4.9/Linux
 source builds and the AOT runtime. tModLoader builds LLVM-AOT compile
-`tModLoader.dll`, FNA, and every mod assembly; the `tModLoader.dll`
-LLVM step takes about 26 minutes and needs the build machine's memory to itself.
+`tModLoader.dll`, FNA, and every mod assembly. Compiling `tModLoader.dll` (or vanilla's
+`Terraria.exe`) with LLVM needs about 12 GB of memory (10 GB for the compiler, measured)
+and took 45 minutes on 16 cores. On a computer with less, the build compiles that
+assembly without LLVM in a few minutes and says so; the game then runs slower. The
+build's progress line names the assembly being compiled and warns when the computer
+is swapping.
 FNA must be the shared-audio build:
 stock FNA crashes during XACT audio initialization because it opens a second
 audio device. The build requires native AOT and checks staged module identities

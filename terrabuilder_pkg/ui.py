@@ -311,6 +311,46 @@ class Spinner:
         write("\r\x1b[K")
 
 
+def _paging() -> tuple[int, int] | None:
+    """(pages swapped in or out so far, MiB available) from /proc; None where /proc lacks them."""
+    try:
+        vmstat = dict(line.split() for line in Path("/proc/vmstat").read_text().splitlines())
+        meminfo = {line.split(":")[0]: int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()}
+        return int(vmstat["pswpin"]) + int(vmstat["pswpout"]), meminfo["MemAvailable"] // 1024
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+class MemoryWatch:
+    """Says when the machine is short of memory: swapping more than about 4 MiB/s over the last
+    few seconds. A build that swaps like that can take hours instead of minutes."""
+
+    INTERVAL = 5.0
+    PAGES_PER_SECOND = 1024  # 4 KiB pages
+
+    def __init__(self) -> None:
+        self.last = _paging()
+        self.checked = time.monotonic()
+        self.warning = ""
+
+    def check(self) -> str | None:
+        """A new warning (or "" when it clears) at most every INTERVAL seconds, else None."""
+        now = time.monotonic()
+        if self.last is None or now - self.checked < self.INTERVAL:
+            return None
+        current = _paging()
+        if current is None:
+            return None
+        rate = (current[0] - self.last[0]) / (now - self.checked)
+        self.last, self.checked = current, now
+        warning = (f"low memory: swapping ({current[1]} MiB free), this step may take hours"
+                   if rate > self.PAGES_PER_SECOND else "")
+        if warning == self.warning:
+            return None
+        self.warning = warning
+        return warning
+
+
 class Progress:
     """The build's phase list with a live line for the running phase; command output goes to a log.
 
@@ -325,6 +365,8 @@ class Progress:
         self.current: str | None = None
         self.current_started = 0.0
         self.status = ""
+        self.status_since = time.monotonic()
+        self.memory = MemoryWatch()
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._spin, daemon=True)
@@ -339,16 +381,17 @@ class Progress:
         with self.lock:
             self._finish_line(OK)
             self.current, self.current_started, self.status = title, time.monotonic(), ""
+            self.status_since = self.current_started
 
     def say(self, text: str) -> None:
         self._log(text + "\n")
         with self.lock:
-            self.status = text
+            self._set_status(text)
 
     def run(self, cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
         self._log("+ " + " ".join(cmd) + "\n")
         with self.lock:
-            self.status = "waiting for another build to finish" if cmd[0] == "flock" else ""
+            self._set_status("waiting for another build to finish" if cmd[0] == "flock" else "")
         process = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
         try:
@@ -357,7 +400,7 @@ class Progress:
                 text = line.strip()
                 if text:
                     with self.lock:
-                        self.status = text
+                        self._set_status(text)
             self.log.flush()
         finally:
             code = process.wait()
@@ -378,6 +421,10 @@ class Progress:
         self.log.close()
         return time.monotonic() - self.started
 
+    def _set_status(self, text: str) -> None:
+        if text != self.status:
+            self.status, self.status_since = text, time.monotonic()
+
     def _finish_line(self, mark: str) -> None:
         if self.current is None:
             return
@@ -387,10 +434,17 @@ class Progress:
     def _spin(self) -> None:
         frame = 0
         while not self.stop.wait(0.12):
+            warning = self.memory.check()
             with self.lock:
+                if warning is not None and not self.log.closed:
+                    self._log((f"memory: {warning}" if warning else "memory: no longer swapping") + "\n")
                 if self.current is None:
                     continue
+                now = time.monotonic()
+                # How long the last line has stood, once that is long enough to look frozen.
+                waited = f" ({elapsed(now - self.status_since)})" if self.status and now - self.status_since >= 60 else ""
+                alert = f"{yellow(self.memory.warning)}  " if self.memory.warning else ""
                 line = (f"  {cyan(SPINNER[frame % len(SPINNER)])} {pad(self.current, 32)} "
-                        f"{dim(elapsed(time.monotonic() - self.current_started))}  {dim(self.status)}")
+                        f"{dim(elapsed(now - self.current_started))}  {alert}{dim(self.status + waited)}")
                 write("\r\x1b[K" + clip(line, size()[0] - 1))
             frame += 1

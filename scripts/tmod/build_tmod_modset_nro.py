@@ -206,7 +206,12 @@ assert set(llvm_modules) <= set(compiled), 'llvm_modules must name compiled DLLs
 assert set(aot_inline_limits) <= set(compiled), 'aot_inline_limits must name compiled DLLs'
 
 
-def compile_one(name):
+def compile_one(numbered):
+    number, name = numbered
+    # The guided build shows the last line printed: name the assembly being compiled, so an hour
+    # on tModLoader.dll reads as that rather than as the step before it.
+    print(f'Compiling {name} ({number}/{len(to_compile)}{", LLVM" if name in llvm_modules else ""}, '
+          f'{(INPUT / name).stat().st_size / 1048576:.1f} MB)', flush=True)
     options = f'full,interp,static,outfile={AOT}/{name}.o,tool-prefix=aarch64-none-elf-'
     limit_env = {'MONO_INLINELIMIT': str(aot_inline_limits[name])} if name in aot_inline_limits else {}
     if name not in llvm_modules:
@@ -235,7 +240,7 @@ def compile_one(name):
 to_compile = [name for name in compiled if name not in reused]
 if to_compile:
     with ThreadPoolExecutor(max_workers=max(1, min(aot_workers, len(to_compile)))) as pool:
-        list(pool.map(compile_one, to_compile))
+        list(pool.map(compile_one, enumerate(to_compile, 1)))
 assert all(sha(INPUT / name) == digest for name, digest in input_hashes.items()), 'AOT input changed'
 NATIVE.mkdir()
 modules = ['System.Private.CoreLib']
@@ -491,8 +496,8 @@ for mbr, ext_info in external_members.items():
     extracted.write_bytes(shipped_bytes)
 
 nacp = bytearray((BASE / 'native/tmodloader.nacp').read_bytes())
-title = f'tModLoader NX {VARIANT[4:]} ({config["label"]})'.encode()
-assert len(title) < 0x200
+# The menu shows the plain name; the build and its mods are in manifest.json and the NRO's file name.
+title = b'tModLoader'
 for language in range(16):
     nacp[language * 0x300:language * 0x300 + 0x200] = title.ljust(0x200, b'\0')
 (candidate / 'tmodloader.nacp').write_bytes(nacp)
