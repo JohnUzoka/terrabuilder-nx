@@ -5,16 +5,23 @@
 #include <inttypes.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <switch.h>
 #include <io_util.h>
 #include <mono/metadata/object.h>
+#include <mono/metadata/class.h>
+#include <mono/metadata/mono-gc.h>
 
 #define TRACE_MARKER "sdmc:/mono/gc_trace.txt"
+// With the GC trace on, also take a heap census after serial major collections (diagnostic; each
+// walk lengthens that pause by its own duration).
+#define CENSUS_MARKER "sdmc:/mono/heap_census.txt"
 #define MIN_STW_100NS 500000
 #define SGEN_ALLOC_ALIGN 8u
 
 enum { QUEUE_CAPACITY = 32, MAX_PHASES = 2, REASON_CAPACITY = 40 };
+enum { CENSUS_SLOTS = 8192, CENSUS_TOP = 40, CENSUS_BIG = 12, CENSUS_MAX = 8, CENSUS_SPACING_S = 45 };
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2 && ATOMIC_BOOL_LOCK_FREE == 2,
     "GC trace producers cannot take locks");
 
@@ -78,6 +85,37 @@ static Pause active_pause;
 static bool pause_open;
 static char concurrent_reason[REASON_CAPACITY];
 
+// Heap census: per-class totals of the live heap, taken with the world stopped after a serial major
+// collection (mono_gc_walk_heap's documented PRE_START_WORLD point) into static tables, so the walk
+// itself never allocates or locks. Names are copied before the world restarts; the drain prints.
+typedef struct { MonoClass *klass; uint64_t bytes; uint32_t count; } CensusSlot;
+typedef struct { uint64_t bytes; uint32_t count; char ns[64], name[96]; } CensusLine;
+typedef struct { MonoClass *klass; uint64_t bytes; } CensusObject;
+static bool census_enabled;
+static bool census_due;           // SGen GC lock
+static unsigned census_taken;      // SGen GC lock
+static uint64_t census_last_tick;  // SGen GC lock
+static CensusSlot census_slots[CENSUS_SLOTS];
+static CensusObject census_objects[CENSUS_BIG];
+static uint64_t census_bytes, census_count, census_overflow_bytes;
+static uint32_t census_classes;
+// Referrers: a second walk, when the first found these classes, counts which classes hold references
+// to their instances (direct referrers only).
+enum { CENSUS_TARGETS = 2, CENSUS_REFERRERS = 12, REFERRER_SLOTS = 512 };
+static const char *const census_target_names[CENSUS_TARGETS] = { "RuntimeMethodBody", "RuntimeMethodInfo" };
+static MonoClass *census_targets[CENSUS_TARGETS];
+static struct { MonoClass *klass; uint32_t count; } census_referrer_slots[CENSUS_TARGETS][REFERRER_SLOTS];
+static struct {
+    uint64_t tick, bytes, objects, walk_ticks, overflow_bytes;
+    uint32_t classes;
+    unsigned lines, bigs;
+    CensusLine top[CENSUS_TOP];
+    CensusLine big[CENSUS_BIG];
+    unsigned referrers[CENSUS_TARGETS];
+    CensusLine referrer[CENSUS_TARGETS][CENSUS_REFERRERS];
+} census;
+static atomic_bool census_ready;
+
 static bool queue_reserve(Queue *queue, unsigned *write)
 {
     *write = atomic_load_explicit(&queue->write, memory_order_relaxed);
@@ -123,7 +161,158 @@ bool mono_nx_gc_trace_init(void)
     io_debugf("NX_GC_TRACE enabled marker=%s tick_hz=%" PRIu64 " min_ms=50 queue_slots=%u",
         TRACE_MARKER, tick_hz, (unsigned)QUEUE_CAPACITY);
     atomic_store_explicit(&enabled, true, memory_order_release);
+    if (stat(CENSUS_MARKER, &marker) == 0 && S_ISREG(marker.st_mode)) {
+        census_enabled = true;
+        io_debugf("NX_HEAP_CENSUS enabled marker=%s: after serial majors, at most %u, %u s apart",
+            CENSUS_MARKER, (unsigned)CENSUS_MAX, (unsigned)CENSUS_SPACING_S);
+    }
     return true;
+}
+
+static int census_object(MonoObject *obj, MonoClass *klass, uintptr_t size, uintptr_t num,
+    MonoObject **refs, uintptr_t *offsets, void *data)
+{
+    (void)obj; (void)num; (void)refs; (void)offsets; (void)data;
+    if (!size) // a later call for the same object (references are reported in chunks)
+        return 0;
+    census_bytes += size;
+    census_count++;
+    uintptr_t hash = ((uintptr_t)klass >> 4) * 2654435761u;
+    CensusSlot *slot = NULL;
+    for (unsigned probe = 0; probe < CENSUS_SLOTS && !slot; ++probe) {
+        CensusSlot *s = &census_slots[(hash + probe) & (CENSUS_SLOTS - 1)];
+        if (s->klass == klass || !s->klass)
+            slot = s;
+    }
+    if (!slot) {
+        census_overflow_bytes += size;
+    } else {
+        if (!slot->klass) {
+            slot->klass = klass;
+            census_classes++;
+        }
+        slot->bytes += size;
+        slot->count++;
+    }
+    if (size > census_objects[CENSUS_BIG - 1].bytes) {
+        unsigned i = CENSUS_BIG - 1;
+        for (; i > 0 && census_objects[i - 1].bytes < size; --i)
+            census_objects[i] = census_objects[i - 1];
+        census_objects[i] = (CensusObject){ klass, size };
+    }
+    return 0;
+}
+
+static void census_name(CensusLine *line, MonoClass *klass)
+{
+    copy_field(line->ns, sizeof line->ns, klass ? mono_class_get_namespace(klass) : NULL);
+    copy_field(line->name, sizeof line->name, klass ? mono_class_get_name(klass) : NULL);
+}
+
+// Second walk: direct referrers of the target classes' instances.
+static int census_referrer(MonoObject *obj, MonoClass *klass, uintptr_t size, uintptr_t num,
+    MonoObject **refs, uintptr_t *offsets, void *data)
+{
+    (void)obj; (void)size; (void)offsets; (void)data;
+    for (uintptr_t r = 0; r < num; ++r) {
+        if (!refs[r])
+            continue;
+        MonoClass *target = mono_object_get_class(refs[r]);
+        for (unsigned t = 0; t < CENSUS_TARGETS; ++t) {
+            if (!census_targets[t] || target != census_targets[t])
+                continue;
+            uintptr_t hash = ((uintptr_t)klass >> 4) * 2654435761u;
+            for (unsigned probe = 0; probe < REFERRER_SLOTS; ++probe) {
+                typeof(census_referrer_slots[0][0]) *s = &census_referrer_slots[t][(hash + probe) & (REFERRER_SLOTS - 1)];
+                if (!s->klass || s->klass == klass) {
+                    s->klass = klass;
+                    s->count++;
+                    break;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+// World stopped, after the class census found the target classes.
+static void take_referrers(void)
+{
+    bool any = false;
+    for (unsigned t = 0; t < CENSUS_TARGETS; ++t) {
+        census.referrers[t] = 0;
+        any |= census_targets[t] != NULL;
+    }
+    if (!any)
+        return;
+    memset(census_referrer_slots, 0, sizeof census_referrer_slots);
+    mono_gc_walk_heap(0, census_referrer, NULL);
+    for (unsigned t = 0; t < CENSUS_TARGETS; ++t) {
+        for (unsigned n = 0; n < CENSUS_REFERRERS; ++n) {
+            unsigned best = REFERRER_SLOTS;
+            for (unsigned i = 0; i < REFERRER_SLOTS; ++i)
+                if (census_referrer_slots[t][i].klass && (best == REFERRER_SLOTS
+                    || census_referrer_slots[t][i].count > census_referrer_slots[t][best].count))
+                    best = i;
+            if (best == REFERRER_SLOTS)
+                break;
+            CensusLine *line = &census.referrer[t][census.referrers[t]++];
+            line->bytes = 0;
+            line->count = census_referrer_slots[t][best].count;
+            census_name(line, census_referrer_slots[t][best].klass);
+            census_referrer_slots[t][best].klass = NULL;
+        }
+    }
+}
+
+// World stopped, GC lock held (entry of sgen_client_restart_world).
+static void take_census(void)
+{
+    memset(census_slots, 0, sizeof census_slots);
+    memset(census_objects, 0, sizeof census_objects);
+    census_bytes = census_count = census_overflow_bytes = 0;
+    census_classes = 0;
+    uint64_t begin = armGetSystemTick();
+    mono_gc_walk_heap(0, census_object, NULL);
+    census.walk_ticks = armGetSystemTick() - begin;
+    census.tick = begin;
+    census.bytes = census_bytes;
+    census.objects = census_count;
+    census.overflow_bytes = census_overflow_bytes;
+    census.classes = census_classes;
+    census.lines = 0;
+    for (unsigned t = 0; t < CENSUS_TARGETS; ++t) {
+        census_targets[t] = NULL;
+        for (unsigned i = 0; i < CENSUS_SLOTS && !census_targets[t]; ++i) {
+            MonoClass *k = census_slots[i].klass;
+            const char *ns = k ? mono_class_get_namespace(k) : NULL, *name = k ? mono_class_get_name(k) : NULL;
+            if (ns && name && !strcmp(ns, "System.Reflection") && !strcmp(name, census_target_names[t]))
+                census_targets[t] = k;
+        }
+    }
+    // Largest classes first: repeated selection over the slot table (CENSUS_TOP passes).
+    for (unsigned n = 0; n < CENSUS_TOP; ++n) {
+        CensusSlot *best = NULL;
+        for (unsigned i = 0; i < CENSUS_SLOTS; ++i)
+            if (census_slots[i].klass && (!best || census_slots[i].bytes > best->bytes))
+                best = &census_slots[i];
+        if (!best)
+            break;
+        CensusLine *line = &census.top[census.lines++];
+        line->bytes = best->bytes;
+        line->count = best->count;
+        census_name(line, best->klass);
+        best->klass = NULL; // taken
+    }
+    census.bigs = 0;
+    for (unsigned i = 0; i < CENSUS_BIG && census_objects[i].bytes; ++i) {
+        CensusLine *line = &census.big[census.bigs++];
+        line->bytes = census_objects[i].bytes;
+        line->count = 1;
+        census_name(line, census_objects[i].klass);
+    }
+    take_referrers();
+    atomic_store_explicit(&census_ready, true, memory_order_release);
 }
 
 void mono_nx_gc_trace_disable(void)
@@ -221,11 +410,24 @@ void __wrap_sgen_memgov_major_collection_end(int32_t forced, int32_t concurrent,
             phase->overflow = overflow != 0;
         }
     }
+    if (census_enabled && !concurrent && census_taken < CENSUS_MAX
+        && !atomic_load_explicit(&census_ready, memory_order_acquire)) {
+        uint64_t now = armGetSystemTick();
+        if (!census_taken || now - census_last_tick >= CENSUS_SPACING_S * armGetSystemTickFreq()) {
+            census_due = true;
+            census_taken++;
+            census_last_tick = now;
+        }
+    }
     __real_sgen_memgov_major_collection_end(forced, concurrent, reason, overflow);
 }
 
 void __wrap_sgen_client_restart_world(int generation, int32_t serial, int64_t *stw_time)
 {
+    if (census_due) {
+        census_due = false;
+        take_census();
+    }
     __real_sgen_client_restart_world(generation, serial, stw_time);
     if (!pause_open)
         return;
@@ -301,6 +503,24 @@ void mono_nx_gc_trace_drain(void)
         io_debugf("NX_GC_TRACE slow_frame begin_tick=%" PRIu64 " end_tick=%" PRIu64,
             frame->begin_tick, frame->end_tick);
         atomic_store_explicit(&frame_queue.read, ++read, memory_order_release);
+    }
+
+    if (atomic_load_explicit(&census_ready, memory_order_acquire)) {
+        double tick_ms = 1000.0 / (double)armGetSystemTickFreq();
+        io_debugf("NX_HEAP_CENSUS tick=%" PRIu64 " total_mb=%.1f objects=%" PRIu64 " classes=%u walk_ms=%.0f"
+            " unhashed_mb=%.1f", census.tick, census.bytes / 1048576.0, census.objects, census.classes,
+            census.walk_ticks * tick_ms, census.overflow_bytes / 1048576.0);
+        for (unsigned i = 0; i < census.lines; ++i)
+            io_debugf("NX_HEAP_CENSUS class mb=%.2f count=%u type=\"%s.%s\"", census.top[i].bytes / 1048576.0,
+                census.top[i].count, field(census.top[i].ns), field(census.top[i].name));
+        for (unsigned i = 0; i < census.bigs; ++i)
+            io_debugf("NX_HEAP_CENSUS object mb=%.2f type=\"%s.%s\"", census.big[i].bytes / 1048576.0,
+                field(census.big[i].ns), field(census.big[i].name));
+        for (unsigned t = 0; t < CENSUS_TARGETS; ++t)
+            for (unsigned i = 0; i < census.referrers[t]; ++i)
+                io_debugf("NX_HEAP_CENSUS referrer target=%s count=%u type=\"%s.%s\"", census_target_names[t],
+                    census.referrer[t][i].count, field(census.referrer[t][i].ns), field(census.referrer[t][i].name));
+        atomic_store_explicit(&census_ready, false, memory_order_release);
     }
 
     static unsigned reported_pauses, reported_frames;
