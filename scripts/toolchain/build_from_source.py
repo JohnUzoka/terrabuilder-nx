@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
+from terrabuilder_pkg import containers  # noqa: E402
 from terrabuilder_pkg import toolchain as tclib  # noqa: E402
 
 HEAVY_LOCK = Path.home() / ".cache/terrabuilder/.heavy.lock"
@@ -321,8 +323,27 @@ def step_llvm_cross(lock: dict, scratch: Path, eng: str, sdk_pristine: Path) -> 
     dest = scratch / "runtime-llvm"
     out = scratch / "aot-compiler"
     out_files = ("mono-aot-cross", "opt", "llc", "libc++.so.1", "libc++abi.so.1")
-    if all((out / name).is_file() for name in out_files):
-        log("LLVM cross compiler already built, skipping")
+    r = lock["runtime"]
+    patches = [*r["apply_patches"], *r["aot_compiler_patches"]]
+    recipe = {
+        "schema": "terrabuilder-llvm-cross/1",
+        "runtime_repo": r["repo"],
+        "runtime_commit": r["commit"],
+        "patches": {name: sha256(REPO_ROOT / name) for name in patches},
+        "build_script_sha256": sha256(REPO_ROOT / "scripts/release_bcl/build_llvm_cross.sh"),
+        "sdk_sha256": lock["mono_nx_sdk"]["sha256"],
+        "image": lock["images"]["toolchain"],
+    }
+    stamp = out / "aot-compiler-build.json"
+    try:
+        previous = json.loads(stamp.read_text())
+    except (OSError, ValueError):
+        previous = {}
+    if (previous.get("recipe") == recipe
+            and all((out / name).is_file()
+                    and previous.get("files", {}).get(name) == sha256(out / name)
+                    for name in out_files)):
+        log("LLVM cross compiler matches the current patched recipe, skipping")
         return out
 
     def find_cross_dir():
@@ -351,32 +372,35 @@ def step_llvm_cross(lock: dict, scratch: Path, eng: str, sdk_pristine: Path) -> 
                 f"using the newest: {host}")
         return max(host, key=lambda d: (d / "mono-aot-cross").stat().st_mtime)
 
-    cross_dir = find_cross_dir()
-    if cross_dir is not None:
-        log("LLVM cross compiler already built in runtime-llvm/artifacts, skipping rebuild")
-    else:
-        r = lock["runtime"]
-        git_clone_pinned(r["repo"], r["commit"], dest)
-        for patch in r["apply_patches"]:
-            apply_patch(dest, patch)
+    # Unstamped artifacts may come from the old compiler that disables SSA on
+    # large LLVM AOT methods. Rebuild from the pin instead of silently adopting
+    # them. This checkout is private build scratch, never the engineering tree.
+    git_clone_pinned(r["repo"], r["commit"], dest)
+    for patch in patches:
+        apply_patch(dest, patch)
 
-        cross_script = dest / "build_llvm_cross.sh"
-        shutil.copy2(REPO_ROOT / "scripts/release_bcl/build_llvm_cross.sh", cross_script)
-        # Same HOME fix as step_runtime_release (see comment there): avoid writing to the
-        # read-only /mono-nx mount that --userns=keep-id would otherwise pick as $HOME.
-        mounts = ["--userns=keep-id", "-e", "HOME=/build",
-                  "-v", f"{scratch}:/build", "-v", f"{sdk_pristine}:/mono-nx:ro"]
-        heavy_run([eng, "run", "--rm", *mounts, "--entrypoint", "/bin/bash",
-                   "localhost/monobuild-llvm:local", "/build/runtime-llvm/build_llvm_cross.sh"])
-        cross_dir = find_cross_dir()
-        if cross_dir is None:
-            raise SystemExit(f"no linux.x64-host directory under {dest/'artifacts'} bundles "
-                              f"{out_files} together after building")
+    cross_script = dest / "build_llvm_cross.sh"
+    shutil.copy2(REPO_ROOT / "scripts/release_bcl/build_llvm_cross.sh", cross_script)
+    # Same HOME fix as step_runtime_release: /mono-nx is read-only.
+    user = containers.user_args(eng)
+    mounts = [*user, "-e", "HOME=/build",
+              "-v", f"{scratch}:/build", "-v", f"{sdk_pristine}:/mono-nx:ro",
+              "-v", f"{REPO_ROOT}:/work:ro"]
+    heavy_run([eng, "run", "--rm", *mounts, "--entrypoint", "/bin/bash",
+               "localhost/monobuild-llvm:local", "/build/runtime-llvm/build_llvm_cross.sh"])
+    cross_dir = find_cross_dir()
+    if cross_dir is None:
+        raise SystemExit(f"no linux.x64-host directory under {dest/'artifacts'} bundles "
+                         f"{out_files} together after building")
 
     out.mkdir(parents=True, exist_ok=True)
     for name in out_files:
         shutil.copy2(cross_dir / name, out / name)
         (out / name).chmod(0o755)
+    record = {"recipe": recipe, "files": {name: sha256(out / name) for name in out_files}}
+    temporary = stamp.with_suffix(".json.pending")
+    temporary.write_text(json.dumps(record, indent=2) + "\n")
+    temporary.replace(stamp)
     return out
 
 
@@ -408,8 +432,11 @@ def framework_aot_matches(out: Path, runtime_out: Path) -> bool:
 def step_framework_aot(lock: dict, scratch: Path, eng: str, runtime_out: Path, aot_compiler: Path) -> Path:
     log("== framework-aot: CoreLib/RegularExpressions/Concurrent LLVM AOT objects ==")
     out = scratch / "framework-aot"
-    if framework_aot_matches(out, runtime_out):
-        log("framework-aot already built and matches the current runtime build, skipping")
+    compiler_digest = sha256(aot_compiler / "mono-aot-cross")
+    compiler_stamp = out / "aot-compiler.sha256"
+    if (compiler_stamp.is_file() and compiler_stamp.read_text().strip() == compiler_digest
+            and framework_aot_matches(out, runtime_out)):
+        log("framework-aot matches the current runtime and compiler builds, skipping")
         return out
     if out.exists():
         shutil.rmtree(out)
@@ -426,6 +453,7 @@ def step_framework_aot(lock: dict, scratch: Path, eng: str, runtime_out: Path, a
     if not framework_aot_matches(out, runtime_out):
         raise SystemExit(f"framework-aot build at {out} does not match the current runtime build "
                           f"after running build_framework_aot.py")
+    compiler_stamp.write_text(compiler_digest + "\n")
     return out
 
 

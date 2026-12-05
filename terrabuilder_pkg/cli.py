@@ -54,8 +54,6 @@ HOST_FNA3D = {
     "commit": "1ac4231ed9f0cfa1211e46b27dc8fb4ef3830eb8",
     "mojoshader_commit": "abdc80360c1d4560ab8f356035dcd53ae6e9b87f",
 }
-# The FNA the tModLoader patch chain (scripts/tmod/base_dlls.py) makes from the pinned release.
-TMOD_SHARED_AUDIO_FNA_SHA256 = "a24a7545293b5b2d351544ab4a7fa3f5f739e00df02714b3c5a3c352b0767678"
 # Terraria releases whose Content/ tModLoader builds accept (tModLoader 2026.7 targets 1.4.4.9;
 # 1.4.5 Content loads with it too).
 TMOD_CONTENT_VERSIONS = re.compile(r"1\.4\.4\.9|1\.4\.5\.\d+")
@@ -64,12 +62,39 @@ TMOD_CONTENT_VERSIONS = re.compile(r"1\.4\.4\.9|1\.4\.5\.\d+")
 TMOD_RUNTIME_COMMIT = "1951b2f6811085f8d7fa5977feb67feb4954c0ab"
 # Baseline mod-set configuration for build_tmod_modset_nro.py; every tModLoader build starts from it.
 TMOD_BASE_MODSET = ROOT / "scripts/tmod/base_modset.json"
-# Decoders tModLoader loads mod audio with, and the save encryption: AOT-compiled with every set.
+# Decoders tModLoader loads mod audio with, the save encryption, and DotNetZip (the world/player
+# tag GZip streams and BackupIO's zip archives): AOT-compiled with every set.
 # Interpreted, each player or achievement save stalls 1-2 s in NxCrypto.
-TMOD_EXTRA_AOT = ("NxCrypto.dll", "NVorbis.dll", "MP3Sharp.dll")
+TMOD_EXTRA_AOT = ("NxCrypto.dll", "NxPerformance.dll", "NVorbis.dll", "MP3Sharp.dll", "DotNetZip.dll")
 # MONO_INLINELIMIT for every LLVM module a mod build compiles (Mono's LLVM AOT default is 30).
 # In run 41, out-of-line managed callees of 30-59 IL bytes held 4.4% of the game thread.
 TMOD_AOT_INLINE_LIMIT = 60
+# Memory for one `mono-aot-cross --llvm` compile (2026-12-03, tModLoader 2026.7.3.0 with Fargo's Souls):
+# tModLoader.dll (20.9 MiB) peaked at 10.1 GiB of anonymous memory and took 45 min on 16 cores;
+# FargowiltasSouls.dll (3.3 MiB) at 3.5 GiB. A line through both: 2.3 GiB plus 0.38 GiB per MiB of
+# IL. Builds compile one assembly at a time, so the largest one decides. Without LLVM the same
+# tModLoader.dll compile peaked at 1.35 GiB and took 2.3 min, so that fallback fits any machine.
+LLVM_BASE_GIB = 2.3
+LLVM_GIB_PER_MIB = 0.38
+TMOD_DLL_MIB = 21  # the combined tModLoader.dll of a mod build
+# What the system, the container engine and the build's Python keep while one compile runs.
+BUILD_MEMORY_HEADROOM_GIB = 1.5
+
+
+def llvm_peak_gib(dll: Path) -> float:
+    return LLVM_BASE_GIB + LLVM_GIB_PER_MIB * dll.stat().st_size / 2**20
+
+
+def build_memory_gib() -> float:
+    """Memory one compile can use: MemTotal less the headroom. Under WSL this is WSL's limit, not the PC's."""
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) / 2**20 - BUILD_MEMORY_HEADROOM_GIB
+    except OSError:
+        pass
+    return 0.0
+
 
 DIAGNOSTIC_WRAPS = ["SDL_PollEvent", "FNA3D_SwapBuffers"]
 BEHAVIOR_WRAPS = [
@@ -78,7 +103,6 @@ BEHAVIOR_WRAPS = [
     "SDL_CloseAudioDevice", "nwindowDequeueBuffer", "nwindowQueueBuffer", "nwindowSetSwapInterval",
     "nwindowConfigureBuffer",
 ]
-GAME_DLLS = ["Terraria.exe", "FNA.dll", "ReLogic.dll", "Newtonsoft.Json.dll", "NxCrypto.dll", "NxInputDiag.dll"]
 TMOD_WARNING = """\
 tModLoader (experimental) build notes:
 - In-world Fargo's Souls ran at a median of about 55 fps on hardware (v16, run 42); with all 11 mods, v17 averaged 33 fps in-world (run 44).
@@ -226,15 +250,15 @@ def machine_checks(workdir: Path) -> list[dict]:
     usage = shutil.disk_usage(probe)
     checks.append({"name": "disk free", "ok": usage.free > 15 * 1024**3,
                    "detail": f"{usage.free // (1024**3)} GiB (15 GiB needed)", "required": True})
-    mem_kb = 0
-    try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemTotal:"):
-                mem_kb = int(line.split()[1])
-                break
-    except OSError:
-        pass
-    checks.append({"name": "RAM", "ok": True, "detail": f"{mem_kb // (1024**2)} GiB", "required": False})
+    budget = build_memory_gib()
+    needed = LLVM_BASE_GIB + LLVM_GIB_PER_MIB * TMOD_DLL_MIB
+    detail = f"{budget + BUILD_MEMORY_HEADROOM_GIB:.0f} GiB"
+    if budget < needed:
+        detail += (f": tModLoader builds need about {needed + BUILD_MEMORY_HEADROOM_GIB:.0f} GiB to compile "
+                   "tModLoader.dll with LLVM. With less it is compiled without LLVM, so the game runs slower")
+        if "microsoft" in os.uname().release.lower():
+            detail += "; terrabuilder.cmd offers to give WSL more memory"
+    checks.append({"name": "RAM", "ok": budget >= needed, "detail": detail, "required": False})
     tmod_runtime = tc is not None and tc.has("tmod-runtime")
     checks.append({"name": "tModLoader runtime", "ok": tmod_runtime, "required": False,
                    "detail": "toolchain component tmod-runtime" if tmod_runtime else
@@ -603,6 +627,8 @@ def tmod_variant_key(base: Path, mods: list[str], sources: dict[str, dict], prof
         ROOT / "scripts/tmod/launcher/main_tmod.c",
         ROOT / "scripts/tmod/launcher/link-arguments.txt",
         ROOT / "scripts/tmod/launcher/frame_stats.c",
+        ROOT / "scripts/tmod/launcher/gc_trace.c",
+        ROOT / "scripts/tmod/launcher/gc_trace.h",
         ROOT / "scripts/tmod/launcher/heap_split.c",
         ROOT / "scripts/tmod/launcher/mesa_guard.c",
         ROOT / "scripts/native/compile_main.sh",
@@ -628,6 +654,9 @@ def tmod_variant_key(base: Path, mods: list[str], sources: dict[str, dict], prof
     # candidate AOT-compiled against the old one.
     h.update(tc.digests("sdk", "runtime", "aot-compiler", "framework-aot", "cecil", "dotnet",
                          "mono-nx-native", "mesa", "native-deps", "tmod-runtime").encode())
+    # The memory this computer gives builds decides which assemblies get LLVM (tmod_inputs_stage); 16 GiB
+    # and up all get it.
+    h.update(f"memory:{min(16, int(build_memory_gib() + BUILD_MEMORY_HEADROOM_GIB))}".encode())
     return "tmodcli-" + h.hexdigest()[:12]
 
 
@@ -893,19 +922,23 @@ def tmod_release_hash(release: Path) -> str:
     return tree_hash(release, files)
 
 
-def tmod_dlls_dir(release_hash: str, workdir: Path, tc: tclib.Toolchain) -> Path:
+def tmod_dlls_dir(release_hash: str, workdir: Path, tc: tclib.Toolchain, *, tile_walk_profile: bool = False) -> Path:
     """Where tmod_dlls_stage puts the patched assemblies of this release, tools and toolchain."""
     from scripts.tmod.base_dlls import CHAIN_TOOLS, tool_digest
     key = {"release": release_hash, "tools": {name: tool_digest(name) for name in CHAIN_TOOLS},
-           "sources": source_shas(ROOT / "scripts/tmod/base_dlls.py"), "toolchain": tc.digests("dotnet", "cecil")}
+           "sources": source_shas(ROOT / "scripts/tmod/base_dlls.py", ROOT / "scripts/performance/build_runtime.py",
+                                  *sorted((ROOT / "managed/nx_performance").glob("*.*"))),
+           "toolchain": tc.digests("dotnet", "cecil"), "tile_walk_profile": tile_walk_profile}
     return workdir / "tmod" / f"dlls-{stage_key(key)}"
 
 
-def tmod_dlls_stage(release: Path, release_hash: str, workdir: Path, tc: tclib.Toolchain) -> Path:
+def tmod_dlls_stage(release: Path, release_hash: str, workdir: Path, tc: tclib.Toolchain, *,
+                    tile_walk_profile: bool = False) -> Path:
     """The release's tModLoader.dll, FNA.dll and TerrariaHooks.dll patched for the Switch, plus
-    NxCrypto.dll (scripts/tmod/base_dlls.py), in <workdir>/tmod/dlls-<key>."""
+    NxCrypto.dll (scripts/tmod/base_dlls.py), in <workdir>/tmod/dlls-<key>. Profiler builds add the
+    tile_walk_profile probes."""
     from scripts.tmod.base_dlls import build_base_dlls
-    out = tmod_dlls_dir(release_hash, workdir, tc)
+    out = tmod_dlls_dir(release_hash, workdir, tc, tile_walk_profile=tile_walk_profile)
     if (out / "dlls.json").is_file():
         say("tModLoader patches: cached")
         return out
@@ -913,10 +946,8 @@ def tmod_dlls_stage(release: Path, release_hash: str, workdir: Path, tc: tclib.T
     partial = out.with_name(out.name + ".partial")
     shutil.rmtree(partial, ignore_errors=True)
     hashes = build_base_dlls(release, partial, dotnet=tc.path("dotnet") / "dotnet",
-                             cecil=tc.path("cecil") / "Mono.Cecil.dll", tools=workdir / "tools")
-    if hashes["FNA.dll"] != TMOD_SHARED_AUDIO_FNA_SHA256:
-        raise SystemExit(f"the patched FNA.dll is {hashes['FNA.dll'][:16]}, not the validated shared-audio "
-                         f"build {TMOD_SHARED_AUDIO_FNA_SHA256[:16]}")
+                             cecil=tc.path("cecil") / "Mono.Cecil.dll", tools=workdir / "tools",
+                             tile_walk_profile=tile_walk_profile)
     write_json(partial / "dlls.json", {"release": TMOD_RELEASE["version"], "release_hash": release_hash, "sha256": hashes})
     shutil.rmtree(out, ignore_errors=True)
     partial.rename(out)
@@ -946,7 +977,8 @@ def tmod_base_stage(release: Path, release_hash: str, dlls: Path, content: dict,
     # The RomFS ships the romfs:/-patched FNA; builds replace it with the compiled shared-audio one.
     record = base_romfs.stage_romfs(release, content["content"], runtime / "framework", runtime / "corelib",
                                     {"tModLoader.dll": dlls / "tModLoader.dll", "FNA.dll": dlls / "console/FNA.dll",
-                                     "NxCrypto.dll": dlls / "NxCrypto.dll", "TerrariaHooks.dll": dlls / "TerrariaHooks.dll"},
+                                     "NxCrypto.dll": dlls / "NxCrypto.dll", "NxPerformance.dll": dlls / "NxPerformance.dll",
+                                     "TerrariaHooks.dll": dlls / "TerrariaHooks.dll"},
                                     partial / "romfs")
     if record["content"]["tree_sha256"] != content_hash:
         raise SystemExit(f"{content['content']} changed while it was copied; start the build again")
@@ -1015,8 +1047,20 @@ def seed_tmod_input(out: Path, mods: list[str], staged: Path | None, sources: di
         config = {**base_config, "mod": "", "additional_mods": [], "mod_libraries": [], "label": "no mods",
                   "replacements": {srm: base_config["replacements"][srm]}}
     shutil.copy2(dlls / "FNA.dll", inputs / "FNA.dll")
+    shutil.copy2(dlls / "NxPerformance.dll", inputs / "NxPerformance.dll")
     config["extra_aot"] = [*base_config["extra_aot"], *TMOD_EXTRA_AOT]
+    # One LLVM compile has to fit in memory, or the machine swaps for hours (issue #13): compile what
+    # does not fit without LLVM.
+    budget = build_memory_gib()
+    too_big = [name for name in sorted(llvm_modules)
+               if (inputs / name).is_file() and llvm_peak_gib(inputs / name) > budget]
+    for name in too_big:
+        llvm_modules.discard(name)
+        say(f"{name}: compiling without LLVM, which needs about {llvm_peak_gib(inputs / name) + BUILD_MEMORY_HEADROOM_GIB:.0f} "
+            f"GiB of memory and this computer gives builds {budget + BUILD_MEMORY_HEADROOM_GIB:.0f} GiB. The game will "
+            "run slower; build again with more memory for the faster version")
     config["llvm_modules"] = sorted(llvm_modules)
+    config["llvm_skipped_for_memory"] = too_big
     config["aot_workers"] = 1
     # Framework assemblies keep Mono's default limit, so tmod-runtime's framework-aot objects can be reused.
     framework_aot = json.loads((runtime / "framework-aot/framework-aot.json").read_text())["modules"]
@@ -1064,7 +1108,7 @@ def build_tmodloader(tmod_dir: Path, mods: list[str], sources: dict[str, dict], 
     content = tmod_content_source(terraria)
     phase("Patching tModLoader")
     release_hash = tmod_release_hash(tmod_dir)
-    dlls = tmod_dlls_stage(tmod_dir, release_hash, workdir, tc)
+    dlls = tmod_dlls_stage(tmod_dir, release_hash, workdir, tc, tile_walk_profile=profile == "profiler")
     phase("Packing game files")
     base = tmod_base_stage(tmod_dir, release_hash, dlls, content, workdir, tc)
     variant = tmod_variant_key(base, mods, sources, profile, tc)
@@ -1126,9 +1170,9 @@ def build_vanilla(game_dir: Path, *, workdir: Path, out_root: Path, profile: str
         aot = aot_stage(romfs_hash, workdir, tc, stamps, info)
         phase("Building the launcher")
         launcher = launcher_stage(workdir, workdir / "vanilla" / f"launcher-{profile}", tc, profile,
-                                  stamps / f"launcher-{profile}.json", info)
+                                  stamps / f"launcher-{profile}.json", info, vanilla=True)
         phase("Linking")
-        native = native_stage(workdir, romfs_hash, aot, launcher, tc, profile, stamps, info)
+        native = native_stage(workdir, romfs_hash, aot, launcher, tc, profile, stamps, info, game_dir=game_dir)
         phase("Packaging")
         if sd_out.exists():
             shutil.rmtree(sd_out)
@@ -1200,6 +1244,9 @@ def patch_stage(game_dir: Path, workdir: Path, tc: tclib.Toolchain, stamps: Path
         *sorted((ROOT / "scripts/patch_vanilla").glob("*.cs")),
         ROOT / "scripts/patch_vanilla/PatchVanilla.csproj",
         ROOT / "scripts/patch_vanilla/run.py",
+        *sorted((ROOT / "scripts/performance").glob("*.cs")),
+        ROOT / "scripts/performance/build_runtime.py",
+        *sorted((ROOT / "managed/nx_performance").glob("*.*")),
         *sorted((ROOT / "managed/nx_crypto").glob("*.cs*")),
         *sorted((ROOT / "managed/nx_input_diag").glob("*.cs*")),
     ]
@@ -1258,14 +1305,30 @@ def container_mounts(workdir: Path, tc: tclib.Toolchain) -> list[str]:
 
 def aot_stage(romfs_hash: str, workdir: Path, tc: tclib.Toolchain, stamps: Path, info: dict) -> Path:
     aot = workdir / "vanilla" / "aot"
+    romfs = workdir / "vanilla" / "romfs"
+    # As in tModLoader builds, an assembly whose LLVM compile does not fit in memory is compiled without it.
+    budget = build_memory_gib()
+    llvm_modules = []
+    for module, filename in (("Terraria", "Terraria.exe"), ("FNA", "FNA.dll"), ("NxPerformance", "NxPerformance.dll")):
+        if llvm_peak_gib(romfs / filename) <= budget:
+            llvm_modules.append(module)
+        else:
+            say(f"{filename}: compiling without LLVM, which needs about "
+                f"{llvm_peak_gib(romfs / filename) + BUILD_MEMORY_HEADROOM_GIB:.0f} GiB of memory and this computer "
+                f"gives builds {budget + BUILD_MEMORY_HEADROOM_GIB:.0f} GiB. The game will run slower; build again "
+                "with more memory for the faster version")
     key = {
         "romfs": romfs_hash,
         "sources": source_shas(ROOT / "scripts/compile_terraria_aot.py", ROOT / "scripts/prepare_aot/PrepareAot.cs",
                                ROOT / "scripts/prepare_aot/PrepareAot.csproj"),
         "toolchain": tc.digests("sdk", "runtime", "aot-compiler", "framework-aot", "cecil", "dotnet"),
         "image": image_id(BUILD_IMAGE),
-        "llvm_modules": ["Terraria", "FNA"],
+        "llvm_modules": llvm_modules,
+        "llvm_inline_limit": 60,
     }
+    # Three compiles at once need room for the largest three; otherwise one at a time.
+    peaks = sorted((llvm_peak_gib(path) for path in romfs.glob("*.dll")), reverse=True)[:2]
+    jobs = "3" if llvm_peak_gib(romfs / "Terraria.exe") + sum(peaks) <= budget else "1"
     stamp = stamps / "aot.json"
     if not stage_cached("aot", stamp, key, [aot / "build-manifest.json"]):
         if aot.exists():
@@ -1279,9 +1342,11 @@ def aot_stage(romfs_hash: str, workdir: Path, tc: tclib.Toolchain, stamps: Path,
                "--corelib-dir", "/toolchain/runtime/corelib", "--runtime-dir", "/toolchain/runtime/framework",
                "--cross-compiler", "/mono-nx/dotnet_runtime/artifacts/bin/mono/linux.x64.Debug/cross/linux-x64/libnx-arm64/mono-aot-cross",
                "--llvm-compiler-dir", "/toolchain/aot-compiler",
+               "--llvm-inline-limit", str(key["llvm_inline_limit"]),
                "--cecil-path", "/toolchain/cecil/Mono.Cecil.dll", "--dotnet", "/toolchain/dotnet/dotnet",
                "--framework-aot", "/toolchain/framework-aot",
-               *(arg for module in key["llvm_modules"] for arg in ("--llvm-module", module)), "--jobs", "3"]
+               "--extra-module", "NxPerformance.dll",
+               *(arg for module in key["llvm_modules"] for arg in ("--llvm-module", module)), "--jobs", jobs]
         run(cmd, heavy=True)
         write_stamp(stamp, key)
     manifest = json.loads((aot / "build-manifest.json").read_text())
@@ -1289,10 +1354,12 @@ def aot_stage(romfs_hash: str, workdir: Path, tc: tclib.Toolchain, stamps: Path,
     return aot
 
 
-def launcher_stage(workdir: Path, out: Path, tc: tclib.Toolchain, profile: str, stamp: Path, info: dict | None = None) -> Path:
+def launcher_stage(workdir: Path, out: Path, tc: tclib.Toolchain, profile: str, stamp: Path,
+                   info: dict | None = None, *, vanilla: bool = False) -> Path:
     """Build the launcher objects into `out`, which must be under `workdir` (mounted as /build)."""
     key = {
         "profile": profile,
+        "vanilla": vanilla,
         "sources": source_shas(ROOT / "scripts/launcher/build_launcher.py"),
         "native": tree_hash(ROOT / "native"),
         "toolchain": tc.digests("sdk", "mono-nx-native", "native-deps"),
@@ -1301,6 +1368,8 @@ def launcher_stage(workdir: Path, out: Path, tc: tclib.Toolchain, profile: str, 
     if not stage_cached(f"launcher ({profile})", stamp, key, [out / "launcher-build.json"]):
         cmd = [sys.executable, str(ROOT / "scripts/launcher/build_launcher.py"), "--workdir", str(workdir),
                "--toolchain", str(tc.root), "--out", str(out), "--force"]
+        if vanilla:
+            cmd.append("--vanilla")
         if profile == "debug":
             cmd.append("--debug-diagnostics")
         elif profile == "profiler":
@@ -1312,16 +1381,20 @@ def launcher_stage(workdir: Path, out: Path, tc: tclib.Toolchain, profile: str, 
     return out
 
 
-def native_stage(workdir: Path, romfs_hash: str, aot: Path, launcher: Path, tc: tclib.Toolchain, profile: str, stamps: Path, info: dict) -> Path:
+def native_stage(workdir: Path, romfs_hash: str, aot: Path, launcher: Path, tc: tclib.Toolchain, profile: str, stamps: Path, info: dict, *, game_dir: Path) -> Path:
     out = workdir / "vanilla" / f"native-{profile}"
     wraps = profile_wraps(profile)
     defines = ["MONO_NX_PROFILER=1"] if profile == "profiler" else []
+    from scripts.tmod.launcher import native_assets
+    icon = workdir / "vanilla" / "icon.jpg"
     key = {
         "romfs": romfs_hash,
         "aot": {name: sha256(aot / name) for name in ("build-manifest.json", "mono_aot_modules.h")},
         "launcher": sha256(launcher / "launcher-build.json"),
         "native": tree_hash(ROOT / "native"),
-        "sources": source_shas(ROOT / "scripts/native/link_nro.py", ROOT / "scripts/native/compile_main.sh"),
+        "sources": source_shas(ROOT / "scripts/native/link_nro.py", ROOT / "scripts/native/compile_main.sh",
+                               ROOT / "scripts/tmod/launcher/native_assets.py"),
+        "icon_source": sha256(game_dir / "Terraria.png"),
         "profile": profile,
         "wraps": wraps,
         "defines": defines,
@@ -1330,6 +1403,7 @@ def native_stage(workdir: Path, romfs_hash: str, aot: Path, launcher: Path, tc: 
     }
     stamp = stamps / f"native-{profile}.json"
     if not stage_cached(f"native link ({profile})", stamp, key, [out / "mono_nx_fna.nro"]):
+        native_assets.write_terraria_icon(game_dir, icon)
         if out.exists():
             shutil.rmtree(out)
         eng = engine() or "podman"
@@ -1338,6 +1412,7 @@ def native_stage(workdir: Path, romfs_hash: str, aot: Path, launcher: Path, tc: 
                "--aot-manifest", "/build/vanilla/aot/build-manifest.json", "--romfs", "/build/vanilla/romfs",
                "--launcher", "/build/" + launcher.relative_to(workdir).as_posix(),
                "--out", "/build/" + out.relative_to(workdir).as_posix(),
+               "--icon", "/build/vanilla/icon.jpg",
                *(f"--wrap={w}" for w in wraps), *(f"--main-define={d}" for d in defines)]
         run(cmd, heavy=True)
         write_stamp(stamp, key)
@@ -1364,6 +1439,7 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("toolchain"); t.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); t.add_argument("toolcmd", nargs="?", choices=["status", "verify", "pack"], default="status", help="pack: write the toolchain as the release asset --bundle installs"); t.add_argument("--from-source", action="store_true", help="build the toolchain from the pinned public sources in toolchain.lock.json (hours; see docs/BUILDING.md)"); t.add_argument("--bundle", nargs="?", const="", metavar="ARCHIVE", help="install the pinned prebuilt toolchain (downloaded, or ARCHIVE: a local copy of the release asset) and build the container image"); t.add_argument("--replace", action="store_true", help="with --from-source or --bundle, swap the new toolchain into <workdir>/toolchain, backing up the previous one"); t.add_argument("--out", type=Path, default=DEFAULT_OUT, help="pack: output folder (default: Output/)"); t.set_defaults(func=toolchain_command)
     b = sub.add_parser("build", help="non-interactive build for scripts"); b.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); b.add_argument("--target", choices=["vanilla", "tmodloader"], required=True); b.add_argument("--game-dir", help="vanilla: a clean GOG Terraria 1.4.5.8 game folder; tmodloader: a tModLoader 2026.7.3.0 folder (default: downloaded from GitHub)"); b.add_argument("--mods", help="comma-separated tModLoader mods: curated ones, or the names of .tmod files in Mods/; 'none' for none"); b.add_argument("--terraria", help="tmodloader: a folder holding a Terraria 1.4.4.9 or 1.4.5.x install, whose Content/ the build uses (default: Terraria/ next to this script)"); b.add_argument("--out", help="output root (default: Output/ next to this script)"); b.add_argument("--profile", choices=["release", "debug", "profiler"], default="release"); b.add_argument("--debug-diagnostics", action="store_const", const="debug", dest="profile", help="alias for --profile debug"); b.set_defaults(func=build)
     c = sub.add_parser("compare"); c.add_argument("--out"); c.set_defaults(func=compare)
+    r = sub.add_parser("report", help="save Output/terrabuilder-report-<time>.zip: the logs and this computer's details, the one file to send with a bug report"); r.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); r.add_argument("--out", help="folder for the zip (default: Output/ next to this script)"); r.set_defaults(func=lambda a: __import__("terrabuilder_pkg.report", fromlist=["main"]).main(a))
     args = p.parse_args(argv)
     if args.cmd is None:
         from terrabuilder_pkg import installer

@@ -193,13 +193,10 @@ The patch stage is keyed on the release files it reads, the tool sources and the
 toolchain's `dotnet`/`cecil`; the base stage on those plus the hash of your
 `Content/` tree, the `tmod-runtime` digest and its scripts; the variant on the base,
 the build scripts and launcher sources, the mods, the build type and the toolchain.
-A stage is written to `<name>.partial` and renamed when complete. For the pinned
-release the patch stage reproduces the validated assemblies byte for byte (the
-shared-audio FNA is checked against `TMOD_SHARED_AUDIO_FNA_SHA256`), and with GOG
-1.4.4.9 Content the base RomFS equals the one earlier builds shipped except for the
-current NxFix `tModLoader.dll`, the repo-built NxCrypto, and three asset names
-(`Gore_240`, `Projectile_179`, `Projectile_618`) renamed to the case tModLoader
-expects, as it does on desktop (`TryFixFileCasings`). The icon is regenerated from
+A stage is written to `<name>.partial` and renamed when complete. The shared-audio
+FNA intermediate is checked against `SHARED_AUDIO_FNA_SHA256` before the pacing
+patch changes it. `NxPerformance.dll` is built from repository sources against
+the target's FNA and AOT-compiled with the game. The icon is regenerated from
 the release's `Libraries/Native/tModLoader256.bmp`.
 
 Every build starts from `scripts/tmod/base_modset.json` (the replacements, heap and
@@ -388,8 +385,9 @@ order for `link_nro.py`.
 
 `scripts/patch_vanilla/run.py` applies Mono.Cecil patches to a clean GOG 1.4.5.8
 install and emits the managed assemblies the Switch build uses: `Terraria.exe`,
-patched `ReLogic.dll` and `FNA.dll`, `NxCrypto.dll`, `NxInputDiag.dll`, the other
-dependency DLLs embedded in `Terraria.exe`, and a receipt. Each patch checks the
+patched `ReLogic.dll` and `FNA.dll`, `NxCrypto.dll`, `NxInputDiag.dll`,
+`NxPerformance.dll`, the other dependency DLLs embedded in `Terraria.exe`, and
+a receipt. Each patch checks the
 expected method shapes before rewriting; the patch list is in
 `scripts/patch_vanilla/README.md`. `scripts/pack_terraria_romfs.py` stages the
 game into a RomFS tree, excluding the Windows/Framework BCL DLLs and Linux `.so`
@@ -397,6 +395,12 @@ files. The CLI runs both steps and adds the toolchain's framework assemblies and
 CoreLib. Where an embedded DLL shares a framework assembly's name (only
 `System.ValueTuple.dll`, a .NET Framework implementation), the RomFS keeps the
 net9 facade so its types do not duplicate CoreLib's.
+
+`managed/nx_performance/TileLighting.fxb` is repository-owned effect bytecode,
+not extracted game content. Regenerate it with Windows SDK `fxc /nologo /T
+fx_2_0 /Fo TileLighting.fxb TileLighting.fx` from that directory. The Linux
+builder embeds the checked-in bytecode; it does not need the Windows SDK.
+
 **Retained artifact:** the type-forwarding facades staged at the RomFS root
 (`mscorlib.dll`, `System.IO.Packaging.dll`,
 `System.Security.Permissions.dll`) are exact build-52 `runtime-romfs` files,
@@ -438,16 +442,23 @@ git clone --filter=blob:none -b terrabuilder-nx https://github.com/JohnUzoka/dot
 cd $W/runtime-llvm && git apply /path/to/terrabuilder-nx/native/patches/mono-coop-managed-allocator.patch \
   && git apply /path/to/terrabuilder-nx/native/patches/mono-aot-alc-resolve.patch && cd -
 cp scripts/release_bcl/build_llvm_cross.sh $W/runtime-llvm/
-podman run --rm -v $W:/build -v $W/recovery46/sdk-pristine:/mono-nx:ro \
+podman run --rm -v "$PWD:/work:ro" -v "$W:/build" -v "$W/recovery46/sdk-pristine:/mono-nx:ro" \
   --entrypoint /bin/bash localhost/monobuild-llvm:local /build/runtime-llvm/build_llvm_cross.sh
 ```
 
-It builds a second checkout of the same fork branch and the same two patches,
-separately from `$W/runtime-source` so the two configurations' build artifacts never
-mix, producing
+It builds a second checkout of the same fork plus the runtime patches and the
+compiler-only `mono-aot-large-method-ssa.patch`, separately from `$W/runtime-source`
+so the two configurations' build artifacts never mix, producing
 `artifacts/bin/mono/linux.x64.Debug/cross/linux-x64/libnx-arm64/{mono-aot-cross,opt,llc}`.
 Together with `libc++.so.1` and `libc++abi.so.1` they form the toolchain's
 `aot-compiler` component.
+
+For a compiler-only rebuild use `scripts/toolchain/build_llvm_cross.py --scratch DIR`
+with a new scratch directory, optionally `--sdk-pristine PATH`. Existing release
+bundles still carry their recorded compiler builds. A targeted tModLoader compile
+confirmed that the new compiler emits `NPC.VanillaAI_Inner` and `Projectile.VanillaAI`
+through LLVM instead of falling back with `SSA disabled`. The two lowered
+`Player.Update` bodies still use the native backend (`nested clauses`).
 
 The .NET build scripts in 3.3–3.5 use `$W/nuget-packages` by default (override
 with `NUGET_PACKAGES`). Behind a TLS-intercepting proxy, set
@@ -457,10 +468,10 @@ system CA bundle is used.
 ### 3.6 AOT compile and link
 
 The CLI's `aot` stage runs `scripts/compile_terraria_aot.py` in the LLVM image. It
-AOT-compiles the game-derived assemblies in the RomFS (Terraria, FNA, ReLogic,
-Newtonsoft.Json, NxCrypto, NxInputDiag and the other game libraries), Terraria and
-FNA through LLVM (`--llvm-module`), checks that every object binds the MVID of the
-staged assembly, and writes `build-manifest.json` and the module registration
+AOT-compiles the game-derived assemblies in the RomFS, including `NxPerformance`.
+Terraria, FNA and NxPerformance use LLVM with a 60-byte IL inline limit; the
+compiler checks that every object binds the MVID of the staged assembly and
+writes `build-manifest.json` and the module registration
 header `mono_aot_modules.h`.
 
 CoreLib and the framework are not compiled per build. The toolchain's
@@ -473,7 +484,7 @@ were compiled from; `--framework-aot` rejects a build whose CoreLib or framework
 assemblies differ. `scripts/build_framework_aot.py` rebuilds this component from
 the from-source runtime build (3.3's CoreLib/framework output and 3.5's cross
 compiler); `scripts/toolchain/build_from_source.py` runs it automatically and
-re-runs it whenever CoreLib or either framework assembly changes.
+re-runs it whenever the compiler, CoreLib or either framework assembly changes.
 
 The `native` stage runs `scripts/native/link_nro.py` in the LLVM image. It checks
 every AOT and launcher object against the SHA-256 recorded in `build-manifest.json`
@@ -518,4 +529,4 @@ launches, so rename or delete it between measured runs.
 | `/mono/gc_params.txt` | SD card | absent | One line passed to SGen as `MONO_GC_PARAMS`. Without it, tModLoader builds set `max-heap-size` to the managed region minus 160 MB, `soft-heap-limit` 256 MB lower, and synchronous sweeping (`no-lazy-sweep,no-concurrent-sweep`), logged as `NX_GC params=...`; vanilla builds use SGen's defaults. The v18 CLI builds used a 64 MB gap and need this file with `max-heap-size=968m,soft-heap-limit=712m,no-lazy-sweep,no-concurrent-sweep` (runs 45-46) |
 | `MONO_NX_EMBEDDED_BCL` | Makefile | 0 | Load CoreLib/framework from the NRO's RomFS |
 | `MONO_NX_FATAL_DIAG` | Makefile | 0 | Fatal Mono errors write a crash report |
-| `--llvm-module`, `--llvm-aot-extra` | `compile_terraria_aot.py` | CLI: Terraria, FNA | Modules compiled through LLVM, extra LLVM options |
+| `--llvm-module`, `--llvm-aot-extra`, `--llvm-inline-limit` | `compile_terraria_aot.py` | CLI: Terraria, FNA, NxPerformance; limit 60 | LLVM game modules, compiler options and IL-byte inline limit |

@@ -14,6 +14,9 @@
 //    costs about 2% of the game thread for as long as it stays. Comparing against -1 instead of
 //    200 restores the 5-second countdown of the example notification it was copied from; the
 //    fade-in, fade-out and click-to-dismiss paths are unchanged.
+// 3. Luminance screen modifier registration. The Switch LLVM AOT CoreLib can lose the
+//    generic context while initializing Comparer<byte>.Default for OrderBy. Insert each
+//    modifier after the existing entries at its layer, preserving the stable draw order.
 //
 // Usage: ModTuning <in.dll> <out.dll> [--ref-dir <dir>]... The reference directories resolve
 // types the writer needs (enum-typed parameter defaults, e.g. FNA's). An assembly that needs no
@@ -102,6 +105,12 @@ if (name == "FargowiltasSouls")
     changed = true;
 }
 
+if (name == "Luminance")
+{
+    FixLuminanceScreenModifierRegistration(module);
+    changed = true;
+}
+
 if (!changed)
 {
     File.Copy(input, output, overwrite: true);
@@ -119,3 +128,94 @@ Console.WriteLine($"MVID {oldMvid} -> {module.Mvid}");
 asm.Write(output);
 Console.WriteLine("WROTE " + output);
 return 0;
+
+static void FixLuminanceScreenModifierRegistration(ModuleDefinition module)
+{
+    const string target = "Luminance.Core.Graphics.ScreenModifierManager";
+    var manager = module.GetType(target)
+        ?? throw new InvalidOperationException(target + " not found");
+    var register = manager.Methods.Single(m => m.Name == "RegisterScreenModifier" && m.IsStatic
+        && m.ReturnType.MetadataType == MetadataType.Void && m.Parameters.Count == 2
+        && m.Parameters[0].ParameterType.FullName == target + "/ScreenTargetModifierDelegate"
+        && m.Parameters[1].ParameterType.MetadataType == MetadataType.Byte);
+    var modifiers = manager.Fields.Single(f => f.Name == "screenModifiers" && f.IsStatic);
+    var info = manager.NestedTypes.Single(t => t.Name == "ScreenModifierInfo");
+    var getLayer = info.Methods.Single(m => m.Name == "get_Layer" && !m.IsStatic && !m.HasParameters
+        && m.ReturnType.MetadataType == MetadataType.Byte);
+    var body = register.Body;
+    var calls = body.Instructions.Where(i => i.OpCode.Code is Code.Call or Code.Callvirt or Code.Newobj)
+        .Select(i => (MethodReference)i.Operand).ToArray();
+    var dedServ = body.Instructions.Where(i => i.OpCode.Code == Code.Ldsfld).Select(i => (FieldReference)i.Operand)
+        .Single(f => f.FullName == "System.Boolean Terraria.Main::dedServ");
+    var constructor = calls.Single(m => m.Name == ".ctor" && m.DeclaringType.FullName == info.FullName
+        && m.Parameters.Count == 2
+        && m.Parameters[0].ParameterType.FullName == register.Parameters[0].ParameterType.FullName
+        && m.Parameters[1].ParameterType.MetadataType == MetadataType.Byte);
+    var add = calls.Single(m => m.Name == "Add" && m.DeclaringType.FullName == modifiers.FieldType.FullName);
+    var count = calls.Single(m => m.Name == "get_Count" && m.DeclaringType.FullName == modifiers.FieldType.FullName);
+    var selector = ((MethodReference)body.Instructions.Single(i => i.OpCode.Code == Code.Ldftn).Operand).Resolve();
+    var closure = selector.DeclaringType;
+    if (body.HasExceptionHandlers || closure.DeclaringType != manager || !closure.IsNestedPrivate
+        || closure.Fields.Count != 2 || closure.Methods.Count != 3
+        || selector.Body.Instructions.Count != 3 || selector.Body.Instructions[1].Operand != getLayer
+        || !calls.OfType<GenericInstanceMethod>().Any(m => m.Name == "OrderBy"
+            && m.DeclaringType.FullName == "System.Linq.Enumerable" && m.Parameters.Count == 2
+            && m.GenericArguments.Count == 2 && m.GenericArguments[0].FullName == info.FullName
+            && m.GenericArguments[1].MetadataType == MetadataType.Byte))
+        throw new InvalidOperationException($"Unexpected stable byte-layer sort in {register.FullName}");
+
+    // Both member signatures use the List<> generic parameter (!0), not ScreenModifierInfo.
+    var indexType = module.TypeSystem.Int32;
+    var itemType = add.Parameters[0].ParameterType;
+    var getItem = new MethodReference("get_Item", itemType, add.DeclaringType) { HasThis = true };
+    getItem.Parameters.Add(new ParameterDefinition(indexType));
+    var insertItem = new MethodReference("Insert", module.TypeSystem.Void, add.DeclaringType) { HasThis = true };
+    insertItem.Parameters.Add(new ParameterDefinition(indexType));
+    insertItem.Parameters.Add(new ParameterDefinition(itemType));
+
+    // if (Main.dedServ) return;
+    // var list = screenModifiers;
+    // int index = list.Count;
+    // while (index != 0 && list[index - 1].Layer > layer) --index;
+    // list.Insert(index, new ScreenModifierInfo(screenTargetModifierDelegate, layer));
+    body.Instructions.Clear();
+    body.Variables.Clear();
+    body.Variables.Add(new VariableDefinition(modifiers.FieldType));
+    body.Variables.Add(new VariableDefinition(indexType));
+    var il = body.GetILProcessor();
+    var ret = il.Create(OpCodes.Ret);
+    var loop = il.Create(OpCodes.Ldloc_1);
+    var insert = il.Create(OpCodes.Ldloc_0);
+    il.Emit(OpCodes.Ldsfld, dedServ);
+    il.Emit(OpCodes.Brtrue, ret);
+    il.Emit(OpCodes.Ldsfld, modifiers);
+    il.Emit(OpCodes.Stloc_0);
+    il.Emit(OpCodes.Ldloc_0);
+    il.Emit(OpCodes.Callvirt, count);
+    il.Emit(OpCodes.Stloc_1);
+    il.Append(loop);
+    il.Emit(OpCodes.Brfalse, insert);
+    il.Emit(OpCodes.Ldloc_0);
+    il.Emit(OpCodes.Ldloc_1);
+    il.Emit(OpCodes.Ldc_I4_1);
+    il.Emit(OpCodes.Sub);
+    il.Emit(OpCodes.Callvirt, getItem);
+    il.Emit(OpCodes.Callvirt, getLayer);
+    il.Emit(OpCodes.Ldarg_1);
+    il.Emit(OpCodes.Ble_Un, insert);
+    il.Emit(OpCodes.Ldloc_1);
+    il.Emit(OpCodes.Ldc_I4_1);
+    il.Emit(OpCodes.Sub);
+    il.Emit(OpCodes.Stloc_1);
+    il.Emit(OpCodes.Br, loop);
+    il.Append(insert);
+    il.Emit(OpCodes.Ldloc_1);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldarg_1);
+    il.Emit(OpCodes.Newobj, constructor);
+    il.Emit(OpCodes.Callvirt, insertItem);
+    il.Append(ret);
+    manager.NestedTypes.Remove(closure);
+
+    Console.WriteLine("FIX Luminance ScreenModifierManager.RegisterScreenModifier: stable byte-layer insertion without default comparer initialization");
+}

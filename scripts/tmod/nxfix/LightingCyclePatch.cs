@@ -9,13 +9,21 @@ using static NxIl;
 // tileTarget, so it could not be refreshed on another frame.
 //
 // blackTarget now keeps its own capture position (Main._nxSceneBlackPos, set whenever RenderBlack
-// runs) and DoDraw_WallsAndBlacks draws it there. On the renderCount 3 frame, when the legacy engine
-// is active and LegacyLighting.RenderPhases > 4 (so renderCount 4 is not the PreRenderPhase frame),
-// RenderTiles leaves RenderBlack pending; Main.DoDraw renders it on the next frame whose renderCount
-// is not 3 (renderCount 4, which does no other render or lighting work). Both frames read the same
-// processed lighting (CopyFullyProcessedDataOver runs on the renderCount 1 frame). Like tileTarget,
-// blackTarget is also refreshed at once when the camera is more than offScreenRange from its capture
-// position. renderNow refreshes, Color lighting and RenderPhases 4 render it inside RenderTiles as before.
+// runs) and DoDraw_WallsAndBlacks draws it there, so RenderTiles' renderCount 3 frame leaves it out:
+// - New lighting (White, Color): LightingEngine.ProcessArea advances renderCount and its state
+//   together and presents a new light map once per four-pass cycle (Blur state), so the renderCount 1
+//   frame normally reads the same light map as the renderCount 3 tile frame of its cycle.
+//   NxRenderBlackIfDue renders blackTarget there. A renderNow sets renderCount to 99 and shifts that
+//   phase; the two can then be one cycle apart, as vanilla's wall, water and tile layers can be.
+//   In a Fargo's Souls traversal profile (Switch Lite, stock clocks, 2026-12-01) RenderBlack was 15%
+//   of each 18 ms tile frame.
+// - Legacy lighting with RenderPhases > 4 (so renderCount 4 is not the PreRenderPhase frame): it is
+//   rendered on the next frame whose renderCount is not 3 (renderCount 4, which does no other render
+//   or lighting work). Both frames read the same processed lighting (CopyFullyProcessedDataOver runs
+//   on the renderCount 1 frame).
+// Like tileTarget, blackTarget is also refreshed at once when the camera is more than offScreenRange
+// from its capture position. renderNow refreshes and legacy RenderPhases 4 render it inside
+// RenderTiles as before.
 static class LightingCyclePatch
 {
     public static void Apply(ModuleDefinition module)
@@ -129,31 +137,36 @@ static class LightingCyclePatch
         }
 
         // NxRenderBlackForTiles (RenderTiles' RenderBlack call):
-        // if (renderCount == 3 && LegacyLighting.RenderPhases > 4 && !Lighting.UsingNewLighting) _nxBlackPending = true;
-        // else NxRenderBlackNow();
+        // if (renderCount == 3) {
+        //     if (Lighting.UsingNewLighting) return;   // NxRenderBlackIfDue refreshes it on renderCount 1
+        //     if (LegacyLighting.RenderPhases > 4) { _nxBlackPending = true; return; }
+        // }
+        // NxRenderBlackNow();
         var forTiles = Helper("NxRenderBlackForTiles");
         {
             var il = forTiles.Body.GetILProcessor();
             var now = il.Create(OpCodes.Ldarg_0);
+            var skip = il.Create(OpCodes.Ret);
             il.Emit(OpCodes.Ldsfld, renderCount);
             il.Emit(OpCodes.Ldc_I4_3);
             il.Emit(OpCodes.Bne_Un, now);
+            il.Emit(OpCodes.Call, usingNewLighting);
+            il.Emit(OpCodes.Brtrue, skip);
             il.Emit(OpCodes.Ldsfld, renderPhases);
             il.Emit(OpCodes.Ldc_I4_4);
             il.Emit(OpCodes.Ble, now);
-            il.Emit(OpCodes.Call, usingNewLighting);
-            il.Emit(OpCodes.Brtrue, now);
             il.Emit(OpCodes.Ldc_I4_1);
             il.Emit(OpCodes.Stsfld, blackPending);
             il.Emit(OpCodes.Ret);
             il.Append(now);
             il.Emit(OpCodes.Call, renderNow);
             il.Emit(OpCodes.Ret);
+            il.Append(skip);
         }
 
         // NxRenderBlackIfDue (DoDraw, after the tileTarget range check):
         // if (drawToScreen) return;
-        // if (_nxBlackPending && renderCount != 3
+        // if (Lighting.UsingNewLighting ? renderCount == 1 : _nxBlackPending && renderCount != 3
         //     || Math.Abs(_nxSceneBlackPos.X - (screenPosition.X - offScreenRange)) > offScreenRange
         //     || Math.Abs(_nxSceneBlackPos.Y - (screenPosition.Y - offScreenRange)) > offScreenRange)
         //     NxRenderBlackNow();
@@ -166,9 +179,16 @@ static class LightingCyclePatch
             var ret = il.Create(OpCodes.Ret);
             var render = il.Create(OpCodes.Ldarg_0);
             var check = il.Create(OpCodes.Ldsflda, blackScenePos);
+            var legacy = il.Create(OpCodes.Ldsfld, blackPending);
             il.Emit(OpCodes.Ldsfld, drawToScreen);
             il.Emit(OpCodes.Brtrue, ret);
-            il.Emit(OpCodes.Ldsfld, blackPending);
+            il.Emit(OpCodes.Call, usingNewLighting);
+            il.Emit(OpCodes.Brfalse, legacy);
+            il.Emit(OpCodes.Ldsfld, renderCount);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Beq, render);
+            il.Emit(OpCodes.Br, check);
+            il.Append(legacy);
             il.Emit(OpCodes.Brfalse, check);
             il.Emit(OpCodes.Ldsfld, renderCount);
             il.Emit(OpCodes.Ldc_I4_3);
@@ -200,7 +220,7 @@ static class LightingCyclePatch
 
         blackCalls[0].Operand = forTiles;
         VerifyPatched(renderTiles, true, "");
-        Console.WriteLine("FIX Main.RenderTiles: RenderBlack waits for the next frame on the legacy renderCount 3 frame (RenderPhases > 4)");
+        Console.WriteLine("FIX Main.RenderTiles: RenderBlack leaves the renderCount 3 frame (new lighting: renderCount 1; legacy with RenderPhases > 4: the next frame)");
 
         blackPos.Operand = blackScenePos;
         VerifyPatched(wallsAndBlacks, true, "");

@@ -3,9 +3,10 @@
 Runs on the host. Inputs: the base stage (--base-dir: romfs/, flat_libs/), the unpacked tModLoader
 release, the NxFix'd tModLoader.dll, scripts/tmod/base_modset.json, the toolchain's tmod-runtime,
 .NET SDK and Mono.Cecil. The C# tools are built once into --tools (scripts/tmod/base_dlls.py).
-The output variant folder must be fresh. Mod assemblies are tuned once first (mod_tuning: Debug-built
-mods' DisableOptimizations flag, Fargo's banner timer). Materialized mod methods are repacked and
-rescanned before final hook identities are baked; no assembly is changed after AOT compilation.
+The output variant folder must be fresh. Mod assemblies are tuned first (mod_tuning: Debug-built
+mods' DisableOptimizations flag, Fargo's banner timer, Luminance's stable byte-layer insertion).
+Materialized mod methods are repacked and rescanned before final hook identities are baked;
+no assembly is changed after AOT compilation.
 """
 import argparse
 import hashlib
@@ -210,7 +211,8 @@ def main():
     combined = out / 'combined'
     run([dotnet, tools['on'], il_output / 'TerrariaHooks.dll', combined / 'TerrariaHooks.dll',
          il_output / 'tModLoader.dll', combined / 'tModLoader.dll', '--inventory', inventory,
-         '--detour-in', il_output / 'MonoMod.RuntimeDetour.dll', '--ref-dir', release, '--ref-dir', flat_libs],
+         '--detour-in', il_output / 'MonoMod.RuntimeDetour.dll', '--ref-dir', release,
+         '--ref-dir', stock_romfs, '--ref-dir', flat_libs],
         'lower-on-hooks')
     for filename, entry in modules.items():
         exact, _ = extract_tmod_member(packages[entry['owner']]['staged'], entry['member'])

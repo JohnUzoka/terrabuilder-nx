@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from terrabuilder_pkg import containers  # noqa: E402
+from scripts.performance.build_runtime import build_runtime  # noqa: E402
 
 CECIL = '/toolchain/cecil/Mono.Cecil.dll'
 DOTNET = '/toolchain/dotnet/dotnet'
@@ -52,6 +53,8 @@ def main():
     build.mkdir(parents=True)
     mounts=['-v', f'{game}:/game:ro']
     fna_container = '/game/FNA.dll'
+    performance = build_runtime(dotnet=toolchain/'dotnet/dotnet', fna=game/'FNA.dll', tools=workdir/'tools')
+    performance_container = '/build/' + performance.relative_to(workdir).as_posix()
     # No source-control queries: SourceLink would otherwise stamp the repository's
     # HEAD commit into NxCrypto/NxInputDiag, so every commit would change the RomFS.
     common='-p:Deterministic=true -p:ContinuousIntegrationBuild=true -p:PathMap=/work=/_/repo -p:UseSharedCompilation=false -p:EnableSourceControlManagerQueries=false'
@@ -59,7 +62,7 @@ def main():
     if out.exists(): shutil.rmtree(out)
     out.mkdir(parents=True)
     out_container = '/build/' + str(out.relative_to(workdir))
-    pod(f'{DOTNET} /build/patch-vanilla-work/build/tool/PatchVanilla.dll "/game" "{out_container}" /build/patch-vanilla-work/build/nxcrypto/NxCrypto.dll /build/patch-vanilla-work/build/nxinput/NxInputDiag.dll', workdir, toolchain, mounts)
+    pod(f'{DOTNET} /build/patch-vanilla-work/build/tool/PatchVanilla.dll "/game" "{out_container}" /build/patch-vanilla-work/build/nxcrypto/NxCrypto.dll /build/patch-vanilla-work/build/nxinput/NxInputDiag.dll "{performance_container}"', workdir, toolchain, mounts)
     print('Output: '+str(out))
     for name in ['Terraria.exe','ReLogic.dll','FNA.dll','NxCrypto.dll','NxInputDiag.dll']:
         print(name, sha(out/name))

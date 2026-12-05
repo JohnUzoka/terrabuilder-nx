@@ -94,9 +94,13 @@ The debug and profiler profiles collect:
 
   For tModLoader that thread choice is wrong both ways: `--thread main` is the
   libnx entry thread, 100% `svcWaitProcessWideKeyAtomic` while it waits for the
-  game thread, and `--thread extra` mixes every registered thread because
-  `nx_profiler.c` writes no slot bits. Extract the game thread (the first
-  registered extra thread) and analyze that file as the main thread:
+  game thread, and `--thread extra` mixes every registered thread. Profiles
+  record each extra thread's slot (0-15) in flag bits 4-7; earlier profiles had
+  no slot bits and at most 8 extra threads, so short-lived thread-pool work such
+  as the autosave's player save was often not sampled. `analyze_prof.py` does
+  not read the slot bits yet: filter samples on `(flags >> 4) & 15` to keep one
+  thread, or extract the game thread (the first registered extra thread) and
+  analyze that file as the main thread:
   `nx-port-research/tools/split_thread.py prof.bin game.bin 1 Game_Tick <syms>
   <map>`. Even then about 90% of game-thread samples lose their middle frames
   (56-frame cap), so the Draw/Update phase split undercounts and inclusive
@@ -804,6 +808,41 @@ redraws tiles, walls and black every frame), Quality = Low gains nothing (Auto i
 already at 0 in crowds), and Frame Skip Off raises fps but slows the game to
 about half speed in that scene.
 
+### Stock-clock experiments
+
+- **Next stock-clock CPU comparison.** Five settled `log91.txt` windows
+  averaged 4.93 ms per update and 14.08 ms per draw. If those costs carry
+  over at one draw per update, vanilla needs at least 2.34 ms back before
+  presentation to reach the 16.67 ms budget; the worst draw was 38.36 ms.
+  Compare White and Color on the same route with cache and cap off. Time
+  the tile and wall target refreshes before changing their cadence.
+  For Fargo, isolate the LLVM AI change with identical managed inputs and
+  mods. The old all-mod crowd profile predates that compiler and the sound
+  limit patch; it cannot tell us their remaining cost.
+
+- **Sound limits.** `SoundLimitPatch.cs` moves the pure `SoundStyle.IsTheSameAs`
+  predicate ahead of `ActiveSound.IsPlaying` in `SoundPlayer.Play_Inner`.
+  Only matching styles query live FAudio state. The original enumeration,
+  count, variant rerolls and stop/refuse decisions are unchanged. This does
+  not cache playback state or replace the separate sound-collector cadence;
+  the savings have not been measured on Switch.
+
+- **Oversized AI methods.** A verbose AOT probe identified `SSA disabled` in
+  `NPC.VanillaAI_Inner` and `Projectile.VanillaAI`. The compiler-only patch
+  leaves the JIT guard intact and moved both actual symbols to the LLVM sidecar.
+  The lowered `Player.Update` bodies have nested exception clauses and still
+  use Mono's native backend. Runtime benefit requires a hardware A/B.
+- **Major GC.** The stock collector already marks concurrently below the
+  soft limit; the governor forces serial collection above it. A two-worker
+  stop-the-world experiment built for ARM64, but Linux-x64 allocation stress
+  executed zero parallel marks and 88 serial fallbacks. Even after separating
+  setup from measurement, pinned nursery objects prevented safe eligibility.
+  The candidates retain the stock heap cap, soft limit and synchronous sweep.
+- **Lighting.** The opt-in worker runs audited blur and joins before publication;
+  it does not move `SceneMetrics`, nearby tile effects, or arbitrary mod code to
+  another thread. `SceneMetrics` touches live tiles and publishes gameplay state;
+  moving it requires a snapshot/publication design preserving that behavior.
+
 ## 2. Hook dispatch (`offline_hooks`): low priority
 
 After its first call, lowered dispatch does not allocate: the `orig` delegate
@@ -964,6 +1003,16 @@ in `tModLoader.dll` and 49 in FNA; the logs do not name them).
 Super-instructions and tiering stay disabled after an earlier Switch crash;
 isolate that crash before enabling either. For tModLoader, the options live in
 `scripts/tmod/launcher/main_tmod.c`.
+
+In the Fargo's Souls profiler run of 2026-11-30 (stock clocks, trace off,
+90 s of in-world play), the interpreter's self time was 0.3% of game-thread
+samples. Interpreter entry frames appeared in about half of the scanned stacks,
+but scanned frames include stale return addresses (the same inclusive table
+puts `_malloc_r` at 100%), so that count does not measure interpreter cost.
+Interpreted code mattered during the autosave instead: `BackupIO` archiving
+(Ionic.Zip) ran in the interpreter, and interpreter entry trampolines
+allocate call info with `malloc` on every call, which adds to newlib's global
+lock contention (`docs/testing.md`).
 
 ## Withdrawn: vanilla-only input paths
 

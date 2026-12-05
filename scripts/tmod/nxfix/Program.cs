@@ -83,9 +83,12 @@ using static NxIl;
 string Option(string name) { var i = Array.IndexOf(args, name); return i >= 2 && i + 1 < args.Length ? args[i + 1] : null; }
 string reference = Option("--reference");
 string nxCryptoPath = Option("--nxcrypto");
-if (args.Length < 2 || nxCryptoPath == null || reference == null)
+string fnaPath = Option("--fna"), fnaOutput = Option("--fna-out"), performancePath = Option("--nxperformance");
+// Profiler builds only: the tile_walk_profile probes (ViewAndPacingPatch.Apply).
+bool tileWalkProfile = Array.IndexOf(args, "--tile-walk-profile") >= 2;
+if (args.Length < 2 || nxCryptoPath == null || reference == null || fnaPath == null || fnaOutput == null || performancePath == null)
 {
-    Console.Error.WriteLine("usage: NxFix <console-patched tModLoader.dll> <out.dll> --nxcrypto <NxCrypto.dll> --reference <stock tModLoader.dll>");
+    Console.Error.WriteLine("usage: NxFix <console-patched tModLoader.dll> <out.dll> --nxcrypto <NxCrypto.dll> --reference <stock tModLoader.dll> --fna <shared FNA.dll> --fna-out <out FNA.dll> --nxperformance <NxPerformance.dll> [--tile-walk-profile]");
     return 64;
 }
 string input = args[0], output = args[1];
@@ -97,6 +100,8 @@ var resolver = new DefaultAssemblyResolver();
 resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(input)));
 var asm = AssemblyDefinition.ReadAssembly(input, new ReaderParameters { AssemblyResolver = resolver });
 var module = asm.MainModule;
+using var fnaAssembly = AssemblyDefinition.ReadAssembly(fnaPath, new ReaderParameters { AssemblyResolver = resolver });
+using var performanceAssembly = AssemblyDefinition.ReadAssembly(performancePath, new ReaderParameters { AssemblyResolver = resolver });
 
 int fixedPops = 0;
 var fixedMethods = new List<string>();
@@ -411,7 +416,6 @@ foreach (var name in processMemoryMethods)
 }
 Console.WriteLine($"FIX Process memory reads -> GC.GetTotalMemory in {processMemoryMethods.Length} methods ({processRewrites} instructions)");
 
-var fnaAssembly = resolver.Resolve(module.AssemblyReferences.Single(r => r.Name == "FNA"));
 var sdlType = fnaAssembly.MainModule.GetType("SDL2.SDL");
 var setHint = module.ImportReference(sdlType.Methods.Single(m => m.Name == "SDL_SetHintWithPriority"));
 var overridePriority = sdlType.NestedTypes.Single(t => t.Name == "SDL_HintPriority").Fields.Single(f => f.Name == "SDL_HINT_OVERRIDE");
@@ -688,6 +692,52 @@ SoundCollectorPatch.Apply(module);
 // 26. Graveyard wind (AmbientWindPatch.cs): the per-tile 1-in-120,000 airborne-cloud trial is a
 //     geometric countdown instead of a random draw for each of 3,600 tiles per update.
 AmbientWindPatch.Apply(module);
+
+// 27. Sound limits: check style before querying live FAudio state.
+SoundLimitPatch.Apply(module);
+
+// 28. World load: sparse unloaded-tile lookups are usually empty when all
+//     mods are installed. Do not reserve a million entries before reading any.
+var sparseLoad = module.GetTypes()
+    .Single(t => t.FullName == "Terraria.ModLoader.IO.TileIO/IOImpl`2")
+    .Methods.Single(m => m.Name == "LoadData" && m.HasBody);
+var sparseCtor = sparseLoad.Body.Instructions.Single(i => i.OpCode == OpCodes.Newobj &&
+    i.Operand is MethodReference r && r.DeclaringType is GenericInstanceType g &&
+    g.ElementType.FullName == "Terraria.ModLoader.PosData`1/OrderedSparseLookupBuilder" &&
+    g.GenericArguments.Single().MetadataType == MetadataType.UInt16 &&
+    r.Parameters.Select(p => p.ParameterType.MetadataType).SequenceEqual(
+        new[] { MetadataType.Int32, MetadataType.Boolean, MetadataType.Boolean }));
+var sparseCapacity = sparseCtor.Previous.Previous.Previous;
+if (sparseCapacity.OpCode != OpCodes.Ldc_I4 || !Equals(sparseCapacity.Operand, 1048576) ||
+    sparseCtor.Previous.Previous.OpCode != OpCodes.Ldc_I4_1 || sparseCtor.Previous.OpCode != OpCodes.Ldc_I4_0)
+    throw new InvalidOperationException("unexpected sparse lookup construction in " + sparseLoad.FullName);
+sparseCapacity.Operand = 0;
+Console.WriteLine("FIX TileIO.LoadData: grow unloaded-tile lookup only when entries exist");
+
+// 29. World load (WorldLoadGcPatch.cs): inflate the .twld tag into one MemoryStream sized from the
+//     gzip footer instead of one doubling from 1 MiB.
+WorldLoadGcPatch.Apply(module);
+
+// 30. World save (WorldSaveBufferPatch.cs): size TileIO's tile/wall data MemoryStream up front instead
+//     of doubling it from 256 bytes on every autosave.
+WorldSaveBufferPatch.Apply(module);
+ViewAndPacingPatch.Apply(module, fnaAssembly.MainModule, performanceAssembly.MainModule, tileWalkProfile);
+ViewAndPacingPatch.ApplySettingsDefaults(module);
+ViewAndPacingPatch.ApplyPaintLookup(module);
+TileLightingCachePatch.Apply(module, performanceAssembly.MainModule);
+// 31. Tile target refresh (TileTargetSplitPatch.cs): draw each scheduled tileTarget refresh over two draws.
+TileTargetSplitPatch.Apply(module, performanceAssembly.MainModule);
+// 32. GC soft limit by mode (GcModePatch.cs, launcher gc_mode.c): raised in play, configured limit on
+//     menus, while loading and during saves.
+GcModePatch.Apply(module);
+fnaAssembly.MainModule.Mvid = Guid.Empty;
+using (var fnaImage = new MemoryStream())
+{
+    fnaAssembly.Write(fnaImage, new WriterParameters { Timestamp = 0 });
+    fnaAssembly.MainModule.Mvid = new Guid(System.Security.Cryptography.SHA256.HashData(fnaImage.ToArray()).AsSpan(0, 16));
+}
+fnaAssembly.Write(fnaOutput, new WriterParameters { Timestamp = 0 });
+Console.WriteLine("WROTE " + fnaOutput);
 
 var oldMvid = module.Mvid;
 using (var image = new MemoryStream())
