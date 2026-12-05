@@ -1172,7 +1172,7 @@ def build_vanilla(game_dir: Path, *, workdir: Path, out_root: Path, profile: str
         launcher = launcher_stage(workdir, workdir / "vanilla" / f"launcher-{profile}", tc, profile,
                                   stamps / f"launcher-{profile}.json", info, vanilla=True)
         phase("Linking")
-        native = native_stage(workdir, romfs_hash, aot, launcher, tc, profile, stamps, info)
+        native = native_stage(workdir, romfs_hash, aot, launcher, tc, profile, stamps, info, game_dir=game_dir)
         phase("Packaging")
         if sd_out.exists():
             shutil.rmtree(sd_out)
@@ -1381,16 +1381,20 @@ def launcher_stage(workdir: Path, out: Path, tc: tclib.Toolchain, profile: str, 
     return out
 
 
-def native_stage(workdir: Path, romfs_hash: str, aot: Path, launcher: Path, tc: tclib.Toolchain, profile: str, stamps: Path, info: dict) -> Path:
+def native_stage(workdir: Path, romfs_hash: str, aot: Path, launcher: Path, tc: tclib.Toolchain, profile: str, stamps: Path, info: dict, *, game_dir: Path) -> Path:
     out = workdir / "vanilla" / f"native-{profile}"
     wraps = profile_wraps(profile)
     defines = ["MONO_NX_PROFILER=1"] if profile == "profiler" else []
+    from scripts.tmod.launcher import native_assets
+    icon = workdir / "vanilla" / "icon.jpg"
     key = {
         "romfs": romfs_hash,
         "aot": {name: sha256(aot / name) for name in ("build-manifest.json", "mono_aot_modules.h")},
         "launcher": sha256(launcher / "launcher-build.json"),
         "native": tree_hash(ROOT / "native"),
-        "sources": source_shas(ROOT / "scripts/native/link_nro.py", ROOT / "scripts/native/compile_main.sh"),
+        "sources": source_shas(ROOT / "scripts/native/link_nro.py", ROOT / "scripts/native/compile_main.sh",
+                               ROOT / "scripts/tmod/launcher/native_assets.py"),
+        "icon_source": sha256(game_dir / "Terraria.png"),
         "profile": profile,
         "wraps": wraps,
         "defines": defines,
@@ -1399,6 +1403,7 @@ def native_stage(workdir: Path, romfs_hash: str, aot: Path, launcher: Path, tc: 
     }
     stamp = stamps / f"native-{profile}.json"
     if not stage_cached(f"native link ({profile})", stamp, key, [out / "mono_nx_fna.nro"]):
+        native_assets.write_terraria_icon(game_dir, icon)
         if out.exists():
             shutil.rmtree(out)
         eng = engine() or "podman"
@@ -1407,6 +1412,7 @@ def native_stage(workdir: Path, romfs_hash: str, aot: Path, launcher: Path, tc: 
                "--aot-manifest", "/build/vanilla/aot/build-manifest.json", "--romfs", "/build/vanilla/romfs",
                "--launcher", "/build/" + launcher.relative_to(workdir).as_posix(),
                "--out", "/build/" + out.relative_to(workdir).as_posix(),
+               "--icon", "/build/vanilla/icon.jpg",
                *(f"--wrap={w}" for w in wraps), *(f"--main-define={d}" for d in defines)]
         run(cmd, heavy=True)
         write_stamp(stamp, key)

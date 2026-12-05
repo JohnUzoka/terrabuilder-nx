@@ -83,6 +83,7 @@ def main() -> int:
     ap.add_argument("--romfs", type=Path, required=True)
     ap.add_argument("--launcher", type=Path, required=True, help="directory holding launcher-build.json")
     ap.add_argument("--out", type=Path, required=True, help="fresh output directory")
+    ap.add_argument("--icon", type=Path, required=True, help="256x256 baseline JPEG generated from Terraria.png")
     ap.add_argument("--main-source", type=Path, default=WORK / "native/interpreter/source/main.c")
     ap.add_argument("--main-define", action="append", default=[], metavar="NAME[=VALUE]")
     ap.add_argument("--wrap", action="append", default=[], metavar="SYMBOL")
@@ -156,7 +157,7 @@ def main() -> int:
     nacp_path = out / "mono_nx_fna.nacp"
     nacp_path.write_bytes(nacp)
     nro = out / "mono_nx_fna.nro"
-    run([ELF2NRO, elf, nro, f"--nacp={nacp_path}", f"--romfsdir={args.romfs}"], "package")
+    run([ELF2NRO, elf, nro, f"--nacp={nacp_path}", f"--romfsdir={args.romfs}", f"--icon={args.icon}"], "package")
 
     report = {
         "schema": "terrabuilder-native/1",
@@ -164,6 +165,7 @@ def main() -> int:
         "aot_manifest": str(args.aot_manifest), "aot_objects": aot,
         "launcher_manifest_sha256": sha256(launcher_json),
         "link_arguments_sha256": sha256(args.link_arguments),
+        "icon_sha256": sha256(args.icon),
         "commands": commands,
         "main_object_sha256": sha256(main_obj),
         "elf_sha256": sha256(elf),

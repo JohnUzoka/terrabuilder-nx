@@ -1,4 +1,4 @@
-"""NRO control data for the tModLoader launcher, generated at build time.
+"""NRO control data for Terraria and tModLoader, generated at build time.
 
 tmod_nacp() rebuilds the NACP the tModLoader builds have always used: devkitPro's
 `nacptool --create <title> Workshop 46A` (12 language slots, its default save-data sizes,
@@ -11,11 +11,15 @@ tModLoader release (Libraries/Native/tModLoader256.bmp): the 32-bit BMP is compo
 black and written as a baseline JPEG (4:4:4, IJG quality 90). The logo is tModLoader's, so it
 is produced on the user's machine and never committed.
 
+write_terraria_icon() uses Terraria.png from the user's GOG installation, reduces
+the 512x512 RGBA image to 256x256 over black and uses the same JPEG encoder.
+
 Stdlib only; same inputs give the same bytes (integer colour conversion and DCT).
 """
 from __future__ import annotations
 
 import struct
+import zlib
 from pathlib import Path
 
 NACP_SIZE = 0x4000
@@ -256,4 +260,69 @@ def write_icon(release_dir: Path, out: Path) -> Path:
     if (width, height) != (ICON_SIZE, ICON_SIZE):
         raise ValueError(f"{RELEASE_ICON} is {width}x{height}, expected {ICON_SIZE}x{ICON_SIZE}")
     out.write_bytes(encode_jpeg(width, height, pixels))
+    return out
+
+
+def write_terraria_icon(game_dir: Path, out: Path) -> Path:
+    """Convert GOG 1.4.5.8's 512x512, non-interlaced RGBA PNG without extra host dependencies."""
+    path = game_dir / "Terraria.png"
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"not a PNG file: {path}")
+    offset, compressed, header = 8, bytearray(), None
+    while offset < len(data):
+        length = struct.unpack_from(">I", data, offset)[0]
+        kind = data[offset + 4:offset + 8]
+        chunk = data[offset + 8:offset + 8 + length]
+        crc = struct.unpack_from(">I", data, offset + 8 + length)[0]
+        if zlib.crc32(kind + chunk) != crc:
+            raise ValueError(f"PNG checksum mismatch: {path}")
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", chunk)
+        elif kind == b"IDAT":
+            compressed.extend(chunk)
+        elif kind == b"IEND":
+            break
+        offset += length + 12
+    if header != (512, 512, 8, 6, 0, 0, 0):
+        raise ValueError(f"expected a 512x512 non-interlaced RGBA PNG, got {header}: {path}")
+    stride = 512 * 4
+    raw = zlib.decompress(compressed)
+    if len(raw) != (stride + 1) * 512:
+        raise ValueError(f"unexpected PNG pixel data size: {path}")
+    rows = []
+    previous = bytearray(stride)
+    for y in range(512):
+        start = y * (stride + 1)
+        filter_type = raw[start]
+        row = bytearray(raw[start + 1:start + 1 + stride])
+        if filter_type > 4:
+            raise ValueError(f"unsupported PNG filter {filter_type}: {path}")
+        for i in range(stride):
+            left = row[i - 4] if i >= 4 else 0
+            above = previous[i]
+            upper_left = previous[i - 4] if i >= 4 else 0
+            if filter_type == 0:
+                predictor = 0
+            elif filter_type == 1:
+                predictor = left
+            elif filter_type == 2:
+                predictor = above
+            elif filter_type == 3:
+                predictor = (left + above) // 2
+            else:
+                p = left + above - upper_left
+                distances = (abs(p - left), abs(p - above), abs(p - upper_left))
+                predictor = (left, above, upper_left)[distances.index(min(distances))]
+            row[i] = (row[i] + predictor) & 255
+        rows.append(row)
+        previous = row
+    pixels = []
+    for y in range(0, 512, 2):
+        for x in range(0, stride, 8):
+            # Average four premultiplied pixels: transparent source pixels cannot leave a fringe.
+            pixels.append(tuple((sum(rows[yy][xx + c] * rows[yy][xx + 3]
+                                     for yy in (y, y + 1) for xx in (x, x + 4)) + 510) // 1020
+                                for c in range(3)))
+    out.write_bytes(encode_jpeg(ICON_SIZE, ICON_SIZE, pixels))
     return out

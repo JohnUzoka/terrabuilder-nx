@@ -16,6 +16,11 @@ JSON next to it, under `Output/` in the repository (or `build --out`).
 Debug and Profiler builds use `Output/Terraria-debug/`, `Output/Terraria-profiler/`
 and the `tModLoader-*` equivalents, with matching NRO names.
 
+Both NROs include a 256x256 JPEG menu icon generated from the user's files:
+vanilla uses `Terraria.png` in the GOG game folder; tModLoader uses
+`Libraries/Native/tModLoader256.bmp` in its downloaded release. The menu titles
+are `Terraria` and `tModLoader`, without build hashes.
+
 Every `sdcard/` payload contains `mono/config.ini` and the ICU data file
 `mono/etc/icudt77l.dat`. Both NROs read these from the SD card before anything
 else starts; without them the launch stops with "Can't load app config" or
