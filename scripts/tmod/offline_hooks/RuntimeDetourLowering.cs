@@ -640,15 +640,44 @@ partial class Program
         var parameters = OrigSignature(target);
         if (detour.HasGenericParameters || detour.DeclaringType.HasGenericParameters)
             throw new NotSupportedException("Generic detour method: " + detour.FullName);
-        if (detour.Parameters.Count != parameters.Count + 1 || detour.ReturnType.FullName != target.ReturnType.FullName
-            || detour.Parameters.Skip(1).Select((p, i) => p.ParameterType.FullName != parameters[i].FullName).Any(x => x))
+        if (detour.ReturnType.FullName != target.ReturnType.FullName)
             throw new NotSupportedException($"Detour signature does not match target {target.FullName}: {detour.FullName}");
-        var modOrig = detour.Parameters[0].ParameterType.Resolve();
+        // MonoMod accepts two hook delegate shapes: (orig, self, args...) which chains to the
+        // original, and (self, args...) which replaces it (the original body is never run).
+        bool replacesOriginal = detour.Parameters.Count == parameters.Count;
+        if (replacesOriginal)
+        {
+            for (int i = 0; i < parameters.Count; i++)
+                if (detour.Parameters[i].ParameterType.FullName != parameters[i].FullName)
+                    throw new NotSupportedException($"Detour signature does not match target {target.FullName}: {detour.FullName}");
+        }
+        else
+        {
+            if (detour.Parameters.Count != parameters.Count + 1
+                || detour.Parameters.Skip(1).Select((p, i) => p.ParameterType.FullName != parameters[i].FullName).Any(x => x))
+                throw new NotSupportedException($"Detour signature does not match target {target.FullName}: {detour.FullName}");
+        }
+        if (replacesOriginal)
+            return BuildReplacementAdapter(module, factory, api, hooks, spec, target, detour, index);
+        var modOrigTypeRef = detour.Parameters[0].ParameterType;
+        var modOrig = modOrigTypeRef.Resolve();
         if (modOrig == null || modOrig.BaseType?.FullName != "System.MulticastDelegate")
             throw new NotSupportedException("Detour orig parameter is not a delegate: " + detour.FullName);
         var modOrigInvoke = modOrig.Methods.Single(m => m.Name == "Invoke");
-        if (!SameSignature(modOrigInvoke, origInvokeDef.ReturnType, origInvokeDef.Parameters.Select(p => p.ParameterType).ToList()))
-            throw new NotSupportedException($"Orig delegate {modOrig.FullName} does not match {target.FullName}");
+        // A BCL Func/Action orig (Daybreak's predicate-resolved sites use Func<Mod,ILoadable,bool>)
+        // resolves to the OPEN generic definition, whose Invoke parameters are generic parameters.
+        // Compare through the closed instantiation the detour actually references.
+        var modOrigInstance = modOrigTypeRef as GenericInstanceType;
+        string Resolved(TypeReference t)
+            => t is GenericParameter gp && modOrigInstance != null
+               && gp.Position < modOrigInstance.GenericArguments.Count
+               && gp.DeclaringType?.FullName == modOrig.FullName
+                ? modOrigInstance.GenericArguments[gp.Position].FullName
+                : t.FullName;
+        if (Resolved(modOrigInvoke.ReturnType) != origInvokeDef.ReturnType.FullName
+            || modOrigInvoke.Parameters.Count != origInvokeDef.Parameters.Count
+            || !modOrigInvoke.Parameters.Select((p, i) => Resolved(p.ParameterType) == origInvokeDef.Parameters[i].ParameterType.FullName).All(x => x))
+            throw new NotSupportedException($"Orig delegate {modOrigTypeRef.FullName} does not match {target.FullName}");
 
         var origRef = module.ImportReference(origDef);
         var hookRef = module.ImportReference(hookDef);
@@ -753,6 +782,98 @@ partial class Program
         }
         iil.Append(iil.Create(OpCodes.Ldloc, link));
         iil.Append(iil.Create(OpCodes.Ldfld, pairMod));
+        for (int i = 2; i < invoke.Parameters.Count + 1; i++)
+            iil.Append(iil.Create(OpCodes.Ldarg, invoke.Parameters[i - 1]));
+        iil.Append(iil.Create(OpCodes.Call, detour));
+        iil.Append(iil.Create(OpCodes.Ret));
+        adapter.Methods.Add(invoke);
+
+        foreach (var (name, accessor) in new[] { ("Apply", add), ("Undo", remove) })
+        {
+            var method = new MethodDefinition(name,
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.NewSlot | MethodAttributes.Virtual | MethodAttributes.Final,
+                module.TypeSystem.Void);
+            var mil = method.Body.GetILProcessor();
+            var done = mil.Create(OpCodes.Ret);
+            if (name == "Apply")
+            {
+                var have = mil.Create(OpCodes.Ldarg_0);
+                mil.Append(mil.Create(OpCodes.Ldarg_0));
+                mil.Append(mil.Create(OpCodes.Ldfld, hookField));
+                mil.Append(mil.Create(OpCodes.Brtrue, have));
+                mil.Append(mil.Create(OpCodes.Ldarg_0));
+                mil.Append(mil.Create(OpCodes.Ldarg_0));
+                mil.Append(mil.Create(OpCodes.Ldftn, invoke));
+                mil.Append(mil.Create(OpCodes.Newobj, hookCtor));
+                mil.Append(mil.Create(OpCodes.Stfld, hookField));
+                mil.Append(have);
+            }
+            else
+            {
+                mil.Append(mil.Create(OpCodes.Ldarg_0));
+                mil.Append(mil.Create(OpCodes.Ldfld, hookField));
+                mil.Append(mil.Create(OpCodes.Brfalse, done));
+                mil.Append(mil.Create(OpCodes.Ldarg_0));
+            }
+            mil.Append(mil.Create(OpCodes.Ldfld, hookField));
+            mil.Append(mil.Create(OpCodes.Call, accessor));
+            mil.Append(done);
+            method.Overrides.Add(module.ImportReference(api.Methods.Single(m => m.Name == name)));
+            adapter.Methods.Add(method);
+        }
+        return adapter;
+    }
+
+    /// <summary>Replacement-hook adapter: the mod's detour takes (self, args...) with no orig
+    /// parameter, so it fully replaces the target (the original body never runs). The chain hands
+    /// the next-lower orig to Invoke; it is ignored, which is exactly that semantics.</summary>
+    static TypeDefinition BuildReplacementAdapter(ModuleDefinition module, TypeDefinition factory, TypeDefinition api,
+        ModuleDefinition hooks, HookTargetSpec spec, MethodDefinition target, MethodDefinition detour, int index)
+    {
+        var holder = hooks.GetType(spec.HookTypeName) ?? throw new InvalidOperationException("holder " + spec.HookTypeName);
+        var hookDef = holder.NestedTypes.Single(t => t.Name == "hook_" + spec.EventName);
+        var origInvokeDef = holder.NestedTypes.Single(t => t.Name == "orig_" + spec.EventName).Methods.Single(m => m.Name == "Invoke");
+        var hookRef = module.ImportReference(hookDef);
+        var hookCtor = module.ImportReference(hookDef.Methods.Single(m => m.IsConstructor));
+        var add = module.ImportReference(holder.Methods.Single(m => m.Name == "add_" + spec.EventName));
+        var remove = module.ImportReference(holder.Methods.Single(m => m.Name == "remove_" + spec.EventName));
+        var objectCtor = module.ImportReference(typeof(object).GetConstructor(Type.EmptyTypes));
+
+        var adapter = new TypeDefinition("", "Detour" + index,
+            TypeAttributes.NestedPrivate | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, module.TypeSystem.Object);
+        adapter.Interfaces.Add(new InterfaceImplementation(module.ImportReference(api)));
+        var targetField = detour.IsStatic ? null : new FieldDefinition("target", FieldAttributes.Private | FieldAttributes.InitOnly, detour.DeclaringType);
+        var hookField = new FieldDefinition("hook", FieldAttributes.Private, hookRef);
+        if (targetField != null) adapter.Fields.Add(targetField);
+        adapter.Fields.Add(hookField);
+        factory.NestedTypes.Add(adapter);
+
+        var ctor = new MethodDefinition(".ctor", MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName, module.TypeSystem.Void);
+        if (targetField != null)
+            ctor.Parameters.Add(new ParameterDefinition("target", ParameterAttributes.None, detour.DeclaringType));
+        var cil = ctor.Body.GetILProcessor();
+        cil.Append(cil.Create(OpCodes.Ldarg_0));
+        cil.Append(cil.Create(OpCodes.Call, objectCtor));
+        if (targetField != null)
+        {
+            cil.Append(cil.Create(OpCodes.Ldarg_0));
+            cil.Append(cil.Create(OpCodes.Ldarg_1));
+            cil.Append(cil.Create(OpCodes.Stfld, targetField));
+        }
+        cil.Append(cil.Create(OpCodes.Ret));
+        adapter.Methods.Add(ctor);
+
+        var invoke = new MethodDefinition("Invoke", MethodAttributes.Public | MethodAttributes.HideBySig, module.ImportReference(target.ReturnType));
+        invoke.Parameters.Add(new ParameterDefinition("orig", ParameterAttributes.None,
+            module.ImportReference(holder.NestedTypes.Single(t => t.Name == "orig_" + spec.EventName))));
+        foreach (var p in origInvokeDef.Parameters)
+            invoke.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, module.ImportReference(p.ParameterType)));
+        var iil = invoke.Body.GetILProcessor();
+        if (targetField != null)
+        {
+            iil.Append(iil.Create(OpCodes.Ldarg_0));
+            iil.Append(iil.Create(OpCodes.Ldfld, targetField));
+        }
         for (int i = 2; i < invoke.Parameters.Count + 1; i++)
             iil.Append(iil.Create(OpCodes.Ldarg, invoke.Parameters[i - 1]));
         iil.Append(iil.Create(OpCodes.Call, detour));

@@ -53,12 +53,33 @@ public class SlotBindingRule
 {
     public int SlotId { get; set; }
     public string SlotName { get; set; }
-    public string Kind { get; set; } // "StaticMethod"
+    public string Kind { get; set; } // "StaticMethod" | "StatelessClosure" | "DisplayClass"
     public string AssemblyName { get; set; }
     public string DeclaringType { get; set; }
     public string MethodName { get; set; }
     public string Signature { get; set; }
     public string DelegateTypeName { get; set; }
+    // Kind DisplayClass: the closure's display class is re-materialized at runtime from the
+    // build-time capture snapshot (constants and stateless delegates only).
+    public string DisplayType { get; set; }                       // open type full name (with arity)
+    public List<Type> DisplayGenericArgs { get; set; }            // closed instantiation args, null if non-generic
+    public List<CaptureBinding> Captures { get; set; }
+}
+
+public class CaptureBinding
+{
+    public string FieldName { get; set; }
+    public string Kind { get; set; } // "Constant" | "Null" | "StaticDelegate" | "StatelessClosure" | "NestedDisplay"
+    // Constant: CLR value captured at build time; emitted as ldc/ldstr/ldnull + box.
+    public object Value { get; set; }
+    // Delegate bindings: closed delegate type for ldtoken, declaring type (open + args if generic).
+    public Type DelegateType { get; set; }
+    public string DeclaringType { get; set; }
+    public string MethodName { get; set; }
+    public List<Type> GenericArgs { get; set; }                   // MakeGenericType args for generic declaring type
+    public List<CaptureBinding> Captures { get; set; }            // NestedDisplay
+    public string DisplayType { get; set; }                       // NestedDisplay open type full name
+    public List<Type> DisplayGenericArgs { get; set; }
 }
 
 public class LoweredEditSpec
@@ -67,6 +88,9 @@ public class LoweredEditSpec
     public string TargetType { get; set; }
     public string TargetMethod { get; set; }
     public string TargetFullName { get; set; }
+    // Declaring-type qualified method name: distinct targets may share a bare name (two different
+    // types' .ctor), but each owns its own IsActive_/RegisteredCount_ selector fields.
+    public string TargetFieldKey { get; set; }
     public string ManipulatorDeclaringType { get; set; }
     public string ManipulatorMethodName { get; set; }
     public string ManipulatorFullName { get; set; }
@@ -146,6 +170,29 @@ public class Program
         // 2. Setup ALC for mod loading
         var alc = new ModLoadContext(searchPaths.ToArray());
 
+        // MonoMod's fast invokers for delegates with ref/out parameters (and other slow shapes) are
+        // runtime-emitted MMIL dynamic methods with no DeclaringType; Cecil cannot import one and
+        // EmitDelegate would throw NullReferenceException part-way through a manipulator. Force
+        // MonoMod's own fallback path (reference cell + virtual delegate Invoke) for those delegate
+        // types: identical semantics, and both of its emissions are importable and lowered below.
+        try
+        {
+            var getInvoker = typeof(FastDelegateInvokers).GetMethod("GetDelegateInvoker");
+            new MonoMod.RuntimeDetour.Hook(getInvoker,
+                (Func<Func<Type, Nullable<ValueTuple<MethodInfo, Type>>>, Type, Nullable<ValueTuple<MethodInfo, Type>>>)
+                ((orig, delegateType) =>
+                {
+                    var result = orig(delegateType);
+                    if (result.HasValue && result.Value.Item1.DeclaringType == null) return null;
+                    return result;
+                }));
+            Console.WriteLine("Installed GetDelegateInvoker shim (MMIL dynamic invokers -> MonoMod fallback path).");
+        }
+        catch (Exception e)
+        {
+            throw new InvalidOperationException("Could not install the FastDelegateInvokers shim; manipulators with ref/out delegates would crash the lowering pass.", e);
+        }
+
         // Setup Cecil resolver
         var resolver = new DefaultAssemblyResolver();
         foreach (var p in searchPaths)
@@ -212,11 +259,12 @@ public class Program
                     : $"Target method {targetFullName} is ambiguous in {targetTypeName} ({targetCandidates.Count} overloads named {targetMethodName}).");
             var targetMethod = targetCandidates[0];
 
-            // LoweredILRegistry, RegisteredCount_/IsActive_ slots and the runtime target check are keyed
-            // by method name, so two different targets with one name cannot both be lowered.
-            var sameName = loweredSpecs.FirstOrDefault(s => s.TargetMethod == targetMethodName && s.TargetFullName != targetMethod.FullName);
-            if (sameName != null)
-                throw new NotSupportedException($"IL hooks on {sameName.TargetFullName} and {targetMethod.FullName} share the name {targetMethodName}; the lowered registry is keyed by method name.");
+            // Selector slots are keyed by declaring-type-qualified name so distinct targets that share
+            // a bare name (two types' .ctor, for example) each own their own IsActive_/count field.
+            string targetFieldKey = FieldKeyFor(targetTypeName, targetMethodName);
+            var sameKey = loweredSpecs.FirstOrDefault(s => s.TargetFieldKey == targetFieldKey && s.TargetFullName != targetMethod.FullName);
+            if (sameKey != null)
+                throw new NotSupportedException($"IL hooks on {sameKey.TargetFullName} and {targetMethod.FullName} sanitize to the same lowered field key {targetFieldKey}. Fail closed.");
 
             Console.WriteLine($"Found target MethodDefinition: {targetMethod.FullName} ({targetMethod.Body.Instructions.Count} instrs)");
 
@@ -306,6 +354,7 @@ public class Program
                 TargetType = targetTypeName,
                 TargetMethod = targetMethodName,
                 TargetFullName = targetFullName,
+                TargetFieldKey = targetFieldKey,
                 ManipulatorDeclaringType = manipDeclTypeName,
                 ManipulatorMethodName = manipMethodName,
                 ManipulatorFullName = manipFullName,
@@ -367,12 +416,12 @@ public class Program
 
             // Post-process the edited clone:
             // Every reference into a mod assembly or DynamicReferenceManager cell becomes a typed static delegate slot in TerrariaHooks.
-            PostProcessEditedClone(editedClone, hooksAsm, spec, ref totalSlotCounter);
+            PostProcessEditedClone(editedClone, hooksAsm, modRuntimeAsm, spec, ref totalSlotCounter);
 
             loweredSpecs.Add(spec);
 
             // Build Two-Body Canonical Selector for targetMethod
-            BuildTwoBodySelector(targetMethod, vanillaClone, editedClone, hooksAsm);
+            BuildTwoBodySelector(targetMethod, vanillaClone, editedClone, hooksAsm, targetFieldKey);
         }
 
         // (LowerModUnsafeAccessors ran as pre-pass above so LoweredILRegistry binds the final mod MVID)
@@ -440,9 +489,43 @@ public class Program
         return ModAssemblyNames.Contains(name);
     }
 
+    // MonoMod emits the reference-cell key as two int pushes (`ldc.i4 id; ldc.i4 mvidHash`) before
+    // the GetValueTUnsafe call; anything else in those slots means the emission is not the shape
+    // this resolver knows, and the caller fails closed.
+    private static bool TryIntPush(Instruction instr, out int value)
+    {
+        value = instr.Operand is int i ? i
+            : instr.OpCode.Code switch
+            {
+                Code.Ldc_I4_0 => 0, Code.Ldc_I4_1 => 1, Code.Ldc_I4_2 => 2, Code.Ldc_I4_3 => 3,
+                Code.Ldc_I4_4 => 4, Code.Ldc_I4_5 => 5, Code.Ldc_I4_6 => 6, Code.Ldc_I4_7 => 7,
+                Code.Ldc_I4_8 => 8, Code.Ldc_I4_M1 => -1,
+                _ => int.MinValue,
+            };
+        return value != int.MinValue;
+    }
+
+    private static Delegate ResolveReferenceCell(Instruction getCellCall)
+    {
+        var idInstr = getCellCall.Previous?.Previous;
+        var mvidInstr = getCellCall.Previous;
+        if (idInstr == null || mvidInstr == null) return null;
+        if (!TryIntPush(idInstr, out int id) || !TryIntPush(mvidInstr, out int mvidHash)) return null;
+        var manager = typeof(MonoMod.Utils.DynamicReferenceManager);
+        var cellType = manager.Assembly.GetType("MonoMod.Utils.DynamicReferenceCell");
+        // GetValue is overloaded by return type (object and generic T); take the non-generic object one.
+        var getValue = Array.Find(manager.GetMethods(BindingFlags.Public | BindingFlags.Static),
+            m => m.Name == "GetValue" && !m.IsGenericMethod && m.ReturnType == typeof(object)
+                 && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType == cellType)
+            ?? throw new InvalidOperationException("MonoMod.Utils.DynamicReferenceManager::GetValue(object) not found.");
+        object cell = Activator.CreateInstance(cellType, id, mvidHash);
+        return (Delegate)getValue.Invoke(null, new[] { cell });
+    }
+
     private static void PostProcessEditedClone(
         MethodDefinition editedClone,
         AssemblyDefinition hooksAsm,
+        Assembly modRuntimeAsm,
         LoweredEditSpec spec,
         ref int totalSlotCounter)
     {
@@ -512,13 +595,228 @@ public class Program
                     throw new NotSupportedException($"Mod assembly reference in non-call opcode {instr.OpCode}: {mr.FullName}. Only static calls supported.");
                 }
             }
-            // Case 2: Call to MonoMod DynamicReferenceManager.GetValueTUnsafe (closure emission)
+            // Case 2: Call to MonoMod DynamicReferenceManager.GetValueTUnsafe (EmitDelegate/closure
+            // emission). The manipulator ran in this process just now, so the delegate stored in the
+            // cell is still live; read it back. A static lambda (the emitted `static (…) =>` case)
+            // becomes the same static-method slot a direct mod call gets. A delegate with a target
+            // (a closure over captured state) has no meaning in the lowered assembly and stays refused.
             else if (instr.Operand is MethodReference dmr &&
                      dmr.DeclaringType.FullName.Contains("DynamicReferenceManager"))
             {
-                throw new NotSupportedException(
-                    $"IL edit on {spec.TargetFullName} used a closure / dynamic reference cell ({dmr.FullName}). " +
-                    "Closures are refused per fail-closed policy (only static method delegates supported).");
+                var cellDelegate = ResolveReferenceCell(instr);
+                if (cellDelegate == null)
+                    throw new NotSupportedException(
+                        $"IL edit on {spec.TargetFullName} used a dynamic reference cell ({dmr.FullName}) whose stored value could not be read back. Fail closed.");
+                var targetMethodObj = cellDelegate.Method;
+                List<CaptureBinding> ruleDisplay = null;
+                string ruleDisplayType = null;
+                List<Type> ruleDisplayGenericArgs = null;
+                // Roslyn compiles a non-capturing lambda as an instance method on the fieldless <>c
+                // singleton, so `Target != null` alone does not prove captured state: prove it from
+                // the declaring type instead. Captures are always instance fields of a display class,
+                // so a declaring type with no instance fields cannot hold any; such a lambda is
+                // re-bound at runtime to a fresh instance. A display class with captures fails this
+                // check and stays refused.
+                bool needsFreshTarget = cellDelegate.Target != null || !targetMethodObj.IsStatic;
+                if (needsFreshTarget)
+                {
+                    var instanceFields = targetMethodObj.DeclaringType
+                        .GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    if (instanceFields.Length == 0)
+                    {
+                        if (targetMethodObj.DeclaringType.GetConstructor(Type.EmptyTypes) == null)
+                            throw new NotSupportedException(
+                                $"IL edit on {spec.TargetFullName} reference-cell delegate type {targetMethodObj.DeclaringType.FullName} has no parameterless constructor to re-bind to. Fail closed.");
+                    }
+                    else
+                    {
+                        // A display class with captured state can still be lowered when every captured
+                        // value is re-materializable at runtime from the build-time snapshot: constants
+                        // and closures whose own captures bottom out the same way. The display class is
+                        // rebuilt field-by-field at Register time (see EmitBindDisplayClassSlot). Values
+                        // with runtime identity (live objects, non-closure references) fail this proof.
+                        ruleDisplay = TrySnapshotCaptures(spec, cellDelegate.Target, instanceFields, modRuntimeAsm);
+                        if (ruleDisplay == null)
+                            throw new NotSupportedException(
+                                $"IL edit on {spec.TargetFullName} used a closure / dynamic reference cell ({dmr.FullName}) holding a delegate over stateful type {targetMethodObj.DeclaringType.FullName} with non-re-materializable captures (fields: {string.Join(", ", instanceFields.Select(f => f.Name))}). Fail closed.");
+                        if (targetMethodObj.DeclaringType != cellDelegate.Target.GetType())
+                            throw new NotSupportedException(
+                                $"IL edit on {spec.TargetFullName} reference-cell method is declared on {targetMethodObj.DeclaringType.FullName} but its target instance is {cellDelegate.Target.GetType().FullName}. Fail closed.");
+                        ruleDisplayType = OpenName(cellDelegate.Target.GetType());
+                        if (cellDelegate.Target.GetType().IsGenericType)
+                            ruleDisplayGenericArgs = cellDelegate.Target.GetType().GetGenericArguments().ToList();
+                        else if (targetMethodObj.DeclaringType.IsGenericType)
+                            throw new NotSupportedException(
+                                $"IL edit on {spec.TargetFullName} uses a generic display type with a non-generic target instance. Fail closed.");
+                    }
+                }
+                if (targetMethodObj.DeclaringType.Assembly != modRuntimeAsm)
+                    throw new NotSupportedException(
+                        $"IL edit on {spec.TargetFullName} uses a reference cell holding a delegate on {targetMethodObj.DeclaringType.FullName} in {targetMethodObj.DeclaringType.Assembly.GetName().Name}, not in mod {spec.ModName}. Fail closed.");
+                if (targetMethodObj.IsGenericMethod)
+                    throw new NotSupportedException(
+                        $"IL edit on {spec.TargetFullName} uses a reference cell holding generic method {targetMethodObj.DeclaringType.FullName}::{targetMethodObj.Name}. Fail closed.");
+
+                // A closure over a constructed generic display class (Substitute<T>'s, for example)
+                // resolves through its open definition when imported from a MethodBase: the slot
+                // signature would keep the open `T` the hooks module cannot host. Reflection already
+                // gives the closed instantiation, so build the reference from the closed types.
+                MethodReference cellMethodRef;
+                var cellDeclaringType = targetMethodObj.DeclaringType;
+                if (cellDeclaringType.IsGenericType && !cellDeclaringType.ContainsGenericParameters)
+                {
+                    cellMethodRef = new MethodReference(targetMethodObj.Name,
+                        tmlModule.ImportReference(targetMethodObj.ReturnType),
+                        tmlModule.ImportReference(cellDeclaringType))
+                    { HasThis = !targetMethodObj.IsStatic };
+                    foreach (var p in targetMethodObj.GetParameters())
+                        cellMethodRef.Parameters.Add(new ParameterDefinition(p.Name,
+                            (ParameterAttributes)p.Attributes, tmlModule.ImportReference(p.ParameterType)));
+                }
+                else cellMethodRef = tmlModule.ImportReference(targetMethodObj);
+                Console.WriteLine($"Resolved reference cell to {targetMethodObj.Name} on {targetMethodObj.DeclaringType.FullName} (static={targetMethodObj.IsStatic})");
+
+                string slotName = $"Slot_{spec.TargetMethod}_{totalSlotCounter++}";
+                var rule = new SlotBindingRule
+                {
+                    SlotId = ruleSlotId(slotName),
+                    SlotName = slotName,
+                    Kind = ruleDisplay != null ? "DisplayClass" : (needsFreshTarget ? "StatelessClosure" : "StaticMethod"),
+                    AssemblyName = modRuntimeAsm.GetName().Name,
+                    // Bound at runtime through Assembly.GetType, which names nested types with '+'.
+                    DeclaringType = targetMethodObj.DeclaringType.FullName,
+                    MethodName = targetMethodObj.Name,
+                    Signature = cellMethodRef.FullName,
+                    DisplayType = ruleDisplayType,
+                    DisplayGenericArgs = ruleDisplayGenericArgs,
+                    Captures = ruleDisplay
+                };
+                var slotCellTypeDef = modRuntimeAsm.GetType(targetMethodObj.DeclaringType.FullName)
+                    ?? throw new InvalidOperationException($"Cannot resolve cell delegate type {targetMethodObj.DeclaringType.FullName} in {spec.ModName}.");
+                // The runtime binder resolves slots by name (Type.GetMethod with the 60 flags), so
+                // any same-named overload in the declaring type would be ambiguous there.
+                if (slotCellTypeDef.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.NonPublic
+                        | BindingFlags.Static | BindingFlags.Instance).Count(m => m.Name == targetMethodObj.Name) != 1)
+                    throw new NotSupportedException(
+                        $"IL edit on {spec.TargetFullName} binds overloaded mod method {cellMethodRef.FullName} from a reference cell; the runtime binder resolves slots by name. Fail closed.");
+
+                string delTypeName = $"Delegate_{spec.TargetMethod}_{slotName}";
+                var delegateTypeDef = CreateDelegateTypeDefinition(hooksAsm.MainModule, cellMethodRef, delTypeName);
+                rule.DelegateTypeName = delegateTypeDef.FullName;
+                spec.SlotRules.Add(rule);
+
+                var slotsType = GetOrCreateLoweredILSlotsType(hooksAsm);
+                var slotField = new FieldDefinition(slotName, FieldAttributes.Public | FieldAttributes.Static, delegateTypeDef);
+                slotsType.Fields.Add(slotField);
+                var invokerMethod = CreateSlotInvokerMethod(hooksAsm, slotField, cellMethodRef);
+                slotsType.Methods.Add(invokerMethod);
+
+                // Emitted shape: `ldc.i4 id; ldc.i4 mvidHash; call GetValueTUnsafe<T>; call
+                // FastDelegateInvokers::Invoke...(args..., delegate)`. MonoMod pushes the delegate's
+                // arguments before the cell key, so at the invoker call the stack already holds
+                // exactly the mod method's arguments under the delegate. Drop the two pushes and the
+                // cell fetch, and turn the invoker call into a call to the static slot invoker, which
+                // takes the same argument list and reads the delegate from the slot field.
+                var idPush = instr.Previous?.Previous;
+                var hashPush = instr.Previous;
+                if (idPush == null || hashPush == null || !TryIntPush(idPush, out _) || !TryIntPush(hashPush, out _))
+                    throw new NotSupportedException(
+                        $"IL edit on {spec.TargetFullName} reference cell is not preceded by two integer key pushes. Fail closed.");
+                var invokerCall = instr.Next;
+                if (invokerCall == null || (invokerCall.OpCode != OpCodes.Call && invokerCall.OpCode != OpCodes.Callvirt)
+                    || invokerCall.Operand is not MethodReference fastMr)
+                    throw new NotSupportedException(
+                        $"IL edit on {spec.TargetFullName} reference cell is not followed by an invoker call ({invokerCall}). Fail closed.");
+                // MonoMod's fallback emission for delegate shapes without a fast invoker (ref/out
+                // parameters among them): `callvirt <delegate>::Invoke(args...)`. The cell loads the
+                // same delegate type, so its signature and the cell method's must agree.
+                var cellDelegateType = instr.Operand is GenericInstanceMethod cellGim2 && cellGim2.GenericArguments.Count == 1
+                    ? cellGim2.GenericArguments[0] : null;
+                bool fastDelegateInvoke = invokerCall.OpCode == OpCodes.Callvirt && fastMr.Name == "Invoke" && fastMr.HasThis
+                    && cellDelegateType != null && cellDelegateType.FullName == fastMr.DeclaringType.FullName;
+                if (fastDelegateInvoke)
+                {
+                    // A ref/out lambda gets a compiler-synthesized generic delegate (<>F{...}`N), so
+                    // Invoke's signature is open; instantiate it through the delegate type the cell
+                    // loads before comparing against the cell method.
+                    var cellDelegateGeneric = cellDelegateType as GenericInstanceType;
+                    var cellDelegateDef = cellDelegateGeneric?.ElementType?.Resolve();
+                    Func<TypeReference, string> resolved = null;
+                    resolved = t =>
+                        t is ByReferenceType byref ? resolved(byref.ElementType) + "&"
+                        : t is GenericParameter gp && cellDelegateGeneric != null
+                          && gp.Position < cellDelegateGeneric.GenericArguments.Count
+                          && gp.DeclaringType?.FullName == (cellDelegateDef?.FullName ?? cellDelegateType.FullName)
+                            ? resolved(cellDelegateGeneric.GenericArguments[gp.Position])
+                            : t.FullName;
+                    var delegateInvokeDef = fastMr.Resolve() ?? fastMr;
+                    if (resolved(delegateInvokeDef.ReturnType) != cellMethodRef.ReturnType.FullName
+                        || delegateInvokeDef.Parameters.Count != cellMethodRef.Parameters.Count)
+                        throw new NotSupportedException(
+                            $"IL edit on {spec.TargetFullName} reference-cell delegate Invoke {fastMr.FullName} does not match cell method {cellMethodRef.FullName}. Fail closed.");
+                    for (int p = 0; p < cellMethodRef.Parameters.Count; p++)
+                    {
+                        if (resolved(delegateInvokeDef.Parameters[p].ParameterType) != cellMethodRef.Parameters[p].ParameterType.FullName)
+                            throw new NotSupportedException(
+                                $"IL edit on {spec.TargetFullName} delegate Invoke argument {p} is {delegateInvokeDef.Parameters[p].ParameterType.FullName}, cell method is {cellMethodRef.Parameters[p].ParameterType.FullName}. Fail closed.");
+                    }
+                }
+                else
+                {
+                    if (!fastMr.DeclaringType.FullName.Contains("FastDelegateInvokers"))
+                        throw new NotSupportedException(
+                            $"IL edit on {spec.TargetFullName} reference cell is followed by neither a delegate Invoke nor a FastDelegateInvokers call ({invokerCall}). Fail closed.");
+                    // The invoker call carries an open signature plus its generic instantiation
+                    // (Invoke<Type|Void>Val<K><TResult, T0..>(T0.., <K-arg delegate>)): validate the
+                    // instantiation against the cell method. The stack shape (K arguments under the
+                    // delegate) is what the slot invoker inherits.
+                    if (fastMr.Parameters.Count != cellMethodRef.Parameters.Count + 1)
+                        throw new NotSupportedException(
+                            $"IL edit on {spec.TargetFullName} reference-cell invoker takes {fastMr.Parameters.Count} arguments but the cell method takes {cellMethodRef.Parameters.Count}. Fail closed.");
+                    bool invokerVoid = fastMr.Name.StartsWith("InvokeVoid");
+                    if (!invokerVoid && !fastMr.Name.StartsWith("InvokeType"))
+                        throw new NotSupportedException(
+                            $"IL edit on {spec.TargetFullName} reference-cell invoker {fastMr.Name} is neither InvokeType* nor InvokeVoid*. Fail closed.");
+                    if (!invokerVoid && cellMethodRef.ReturnType.FullName == "System.Void")
+                        throw new NotSupportedException(
+                            $"IL edit on {spec.TargetFullName} uses a value-returning invoker for void cell method {cellMethodRef.FullName}. Fail closed.");
+                    if (invokerVoid && cellMethodRef.ReturnType.FullName != "System.Void")
+                        throw new NotSupportedException(
+                            $"IL edit on {spec.TargetFullName} uses a void invoker for cell method returning {cellMethodRef.ReturnType.FullName}. Fail closed.");
+                    if (fastMr is not GenericInstanceMethod gim
+                        || gim.GenericArguments.Count != cellMethodRef.Parameters.Count + (invokerVoid ? 0 : 1))
+                        throw new NotSupportedException(
+                            $"IL edit on {spec.TargetFullName} reference-cell invoker has no generic instantiation matching the cell method ({fastMr.FullName}). Fail closed.");
+                    int gi = 0;
+                    if (!invokerVoid)
+                    {
+                        if (gim.GenericArguments[0].FullName != cellMethodRef.ReturnType.FullName)
+                            throw new NotSupportedException(
+                                $"IL edit on {spec.TargetFullName} reference-cell invoker returns {gim.GenericArguments[0].FullName}, cell method returns {cellMethodRef.ReturnType.FullName}. Fail closed.");
+                        gi = 1;
+                    }
+                    for (int p = 0; p < cellMethodRef.Parameters.Count; p++)
+                    {
+                        if (gim.GenericArguments[gi + p].FullName != cellMethodRef.Parameters[p].ParameterType.FullName)
+                            throw new NotSupportedException(
+                                $"IL edit on {spec.TargetFullName} reference-cell invoker argument {p} is {gim.GenericArguments[gi + p].FullName}, cell method is {cellMethodRef.Parameters[p].ParameterType.FullName}. Fail closed.");
+                    }
+                }
+
+                invokerCall.Operand = tmlModule.ImportReference(invokerMethod);
+                // MonoMod's fallback shape is `callvirt <delegate>::Invoke` (delegate = receiver).
+                // The slot invoker is static and the cell (the delegate push) was just removed, so
+                // the call must become a plain static call: a leftover callvirt is invalid IL and
+                // corrupts the stack through Mono's LLVM AOT backend (mini-llvm convert_full assert).
+                invokerCall.OpCode = OpCodes.Call;
+                int idIndex = instructions.IndexOf(idPush);
+                ilProc.Remove(instr);      // GetValueTUnsafe call
+                ilProc.Remove(hashPush);
+                ilProc.Remove(idPush);
+                // The invoker call now sits where idPush was; step the scan back so the loop resumes
+                // on it (it references TerrariaHooks, not a mod assembly, so it simply passes).
+                i = idIndex - 1;
+                Console.WriteLine($"Lowered reference cell to static delegate {cellMethodRef.FullName}; slot {slotName} binds it at runtime");
             }
             // Case 3: Other mod references (FieldReference, TypeReference, etc.)
             else if (instr.Operand is FieldReference fr && IsModAssembly(fr.DeclaringType.Scope))
@@ -532,6 +830,111 @@ public class Program
                     $"IL edit on {spec.TargetFullName} references mod type {tr.FullName}. Fail closed.");
             }
         }
+    }
+
+    // Snapshot one display-class capture into a runtime-rebuildable binding, or null when the
+    // value has runtime identity that cannot be re-materialized.
+    private static CaptureBinding ClassifyCapture(LoweredEditSpec spec, FieldInfo field, object value, Assembly modRuntimeAsm, int depth)
+    {
+        if (depth > 6) return null;
+        if (field.FieldType.IsValueType)
+        {
+            if (value == null) return null;
+            if (field.FieldType != value.GetType()) return null;
+            var t = field.FieldType;
+            if (!(t == typeof(bool) || t == typeof(byte) || t == typeof(sbyte) || t == typeof(short) || t == typeof(ushort)
+                  || t == typeof(int) || t == typeof(uint) || t == typeof(long) || t == typeof(ulong) || t == typeof(char)
+                  || t == typeof(float) || t == typeof(double)))
+                return null;
+            return new CaptureBinding { FieldName = field.Name, Kind = "Constant", Value = value };
+        }
+        if (value is string s)
+            return new CaptureBinding { FieldName = field.Name, Kind = "Constant", Value = s };
+        if (value == null)
+            return new CaptureBinding { FieldName = field.Name, Kind = "Null" };
+        if (value is Delegate fd0)
+        {
+            var dm0 = fd0.Method;
+            if (dm0.IsGenericMethod || !dm0.DeclaringType.Assembly.Equals(modRuntimeAsm)) return null;
+            if (dm0.DeclaringType.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.NonPublic
+                    | BindingFlags.Static | BindingFlags.Instance).Count(m => m.Name == dm0.Name) != 1) return null;
+            var b0 = new CaptureBinding
+            {
+                FieldName = field.Name,
+                DeclaringType = OpenName(dm0.DeclaringType),
+                MethodName = dm0.Name,
+                DelegateType = fd0.GetType(),
+            };
+            if (dm0.DeclaringType.IsGenericType)
+                b0.GenericArgs = dm0.DeclaringType.GetGenericArguments().ToList();
+            if (dm0.DeclaringType.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Length == 0)
+            {
+                // Fieldless closure holder (Roslyn <>c): bind over a fresh instance (or static target).
+                if (!dm0.IsStatic && dm0.DeclaringType.GetConstructor(Type.EmptyTypes) == null) return null;
+                b0.Kind = dm0.IsStatic ? "StaticDelegate" : "StatelessClosure";
+                return b0;
+            }
+            // Field holds a delegate over a stateful target (a nested display class): rebuild it too.
+            if (dm0.IsStatic || fd0.Target == null || fd0.Target.GetType() != dm0.DeclaringType) return null;
+            var nested0 = new CaptureBinding
+            {
+                FieldName = field.Name,
+                Kind = "NestedDisplay",
+                DisplayType = OpenName(fd0.Target.GetType()),
+                DelegateType = fd0.GetType(),
+            };
+            if (fd0.Target.GetType().IsGenericType)
+                nested0.DisplayGenericArgs = fd0.Target.GetType().GetGenericArguments().ToList();
+            if (fd0.Target.GetType().GetConstructor(Type.EmptyTypes) == null) return null;
+            var nf0 = fd0.Target.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (nf0.Length == 0) return null;
+            nested0.Captures = new List<CaptureBinding>();
+            foreach (var nf in nf0)
+            {
+                var sub = ClassifyCapture(spec, nf, nf.GetValue(fd0.Target), modRuntimeAsm, depth + 1);
+                if (sub == null)
+                {
+                    Console.WriteLine($"Capture refused: {spec.TargetMethod}: {dm0.DeclaringType.FullName}.{field.Name} -> {nf.Name} ({nf.FieldType.Name})");
+                    return null;
+                }
+                nested0.Captures.Add(sub);
+            }
+            return nested0;
+        }
+        return null; // live object reference: fail closed
+    }
+
+    // Open-type name of a possibly closed generic type (Assembly.GetType + MakeGenericType form).
+    private static string OpenName(Type t)
+    {
+        if (!t.IsGenericType) return t.FullName;
+        int tick = t.FullName.IndexOf('`');
+        return (tick < 0 ? t.FullName : t.FullName.Substring(0, tick)) + "`" + t.GetGenericArguments().Length;
+    }
+
+    // Snapshot every capture field of a display class; null when any value fails the proof.
+    private static List<CaptureBinding> TrySnapshotCaptures(LoweredEditSpec spec, object target, FieldInfo[] fields, Assembly modRuntimeAsm)
+    {
+        if (target == null) return null;
+        if (target.GetType().GetConstructor(Type.EmptyTypes) == null) return null;
+        var list = new List<CaptureBinding>();
+        foreach (var f in fields)
+        {
+            var b = ClassifyCapture(spec, f, f.GetValue(target), modRuntimeAsm, 0);
+            if (b == null) return null;
+            list.Add(b);
+        }
+        foreach (var b in list)
+            Console.WriteLine($"Capture {b.FieldName}: {b.Kind}{(b.Kind == "Constant" ? " = " + b.Value : "")}");
+        return list;
+    }
+
+    private static string FieldKeyFor(string targetTypeName, string targetMethodName)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (char c in targetTypeName + "___" + targetMethodName)
+            sb.Append(char.IsLetterOrDigit(c) || c == '_' ? c : '_');
+        return sb.ToString();
     }
 
     private static int ruleSlotId(string slotName)
@@ -697,11 +1100,12 @@ public class Program
         MethodDefinition canonicalMethod,
         MethodDefinition vanillaClone,
         MethodDefinition editedClone,
-        AssemblyDefinition hooksAsm)
+        AssemblyDefinition hooksAsm,
+        string targetFieldKey)
     {
-        // Add public static bool IsActive_<MethodName> to TerrariaHooks.LoweredILSlots
+        // Add public static bool IsActive_<DeclaringType>___<MethodName> to TerrariaHooks.LoweredILSlots
         var slotsType = GetOrCreateLoweredILSlotsType(hooksAsm);
-        string activeFieldName = "IsActive_" + canonicalMethod.Name;
+        string activeFieldName = "IsActive_" + targetFieldKey;
         var activeField = slotsType.Fields.FirstOrDefault(f => f.Name == activeFieldName);
         if (activeField == null)
         {
@@ -770,8 +1174,9 @@ public class Program
         var voidRef = hooksModule.TypeSystem.Void;
         var intRef = hooksModule.TypeSystem.Int32;
 
-        // Group specs by target method
-        var targets = specs.GroupBy(s => s.TargetMethod).ToList();
+        // Group specs by lowered field key (declaring-type qualified) so same-named targets in
+        // different types each own their RegisteredCount_/IsActive_ fields.
+        var targets = specs.GroupBy(s => s.TargetFieldKey).ToList();
 
         // Add TargetState nested helper or fields
         // For each target method, define static int RegisteredCount_<targetMethod> and const ExpectedCount_<targetMethod>
@@ -823,7 +1228,9 @@ public class Program
         ilIsLow.Append(startCheck);
         ilIsLow.Append(ilIsLow.Create(OpCodes.Callvirt, getMethodNameRef));
 
-        var distinctTargetNames = targets.Select(t => t.Key).Distinct().ToList();
+        // Fast-reject gate only: matches on the bare method name. Register does the exact
+        // name + declaring-type + manipulator-identity checks, so a superset here is sound.
+        var distinctTargetNames = specs.Select(s => s.TargetMethod).Distinct().ToList();
         for (int i = 0; i < distinctTargetNames.Count; i++)
         {
             string tName = distinctTargetNames[i];
@@ -1122,9 +1529,17 @@ public class Program
         {
             var nextSpecLabel = il.Create(OpCodes.Nop);
 
-            // Check targetName == spec.TargetMethod
+            // Check targetName == spec.TargetMethod and declaring type (same bare names exist on
+            // different types, e.g. two .ctor hooks); selector fields use the qualified key.
             il.Append(il.Create(OpCodes.Ldloc_0));
             il.Append(il.Create(OpCodes.Ldstr, spec.TargetMethod));
+            il.Append(il.Create(OpCodes.Call, stringEqRef));
+            il.Append(il.Create(OpCodes.Brfalse, nextSpecLabel));
+
+            il.Append(il.Create(OpCodes.Ldarg_0));
+            il.Append(il.Create(OpCodes.Callvirt, getDeclaringTypeRef));
+            il.Append(il.Create(OpCodes.Callvirt, getTypeFullNameRef));
+            il.Append(il.Create(OpCodes.Ldstr, spec.TargetType));
             il.Append(il.Create(OpCodes.Call, stringEqRef));
             il.Append(il.Create(OpCodes.Brfalse, nextSpecLabel));
 
@@ -1157,18 +1572,37 @@ public class Program
                     // Emit reflection lookup and bind
                     EmitBindStaticDelegateSlot(il, hooksAsm, slotField, rule, regMethod.Body.Variables[4]);
                 }
+                else if (rule.Kind == "DisplayClass")
+                {
+                    // Re-materialize the display class over the build-time capture snapshot, then
+                    // bind the slot delegate to (display instance, cell method).
+                    EmitBindDisplayClassSlot(il, hooksAsm, slotField, rule, regMethod.Body.Variables[4]);
+                }
+                else if (rule.Kind == "StatelessClosure")
+                {
+                    // Slot = (DelegateType)Delegate.CreateDelegate(typeof(DelegateType),
+                    //     Activator.CreateInstance(manipAssembly.GetType(DeclaringType)),
+                    //     manipAssembly.GetType(DeclaringType).GetMethod(MethodName, 60))
+                    // The declaring type was proven to have no instance fields at lower time, so a
+                    // fresh instance is behaviorally identical to the singleton the mod bound.
+                    EmitBindStatelessClosureSlot(il, hooksAsm, slotField, rule, regMethod.Body.Variables[4]);
+                }
+                else
+                {
+                    throw new NotSupportedException($"Slot {rule.SlotName} has unknown kind {rule.Kind}. Fail closed.");
+                }
             }
 
             // Increment RegisteredCount_<TargetMethod>
-            var countField = slotsType.Fields.First(f => f.Name == "RegisteredCount_" + spec.TargetMethod);
+            var countField = slotsType.Fields.First(f => f.Name == "RegisteredCount_" + spec.TargetFieldKey);
             il.Append(il.Create(OpCodes.Ldsfld, countField));
             il.Append(il.Create(OpCodes.Ldc_I4_1));
             il.Append(il.Create(OpCodes.Add));
             il.Append(il.Create(OpCodes.Stsfld, countField));
 
             // Check if all expected edits for TargetMethod are registered
-            int expectedCount = targets.First(t => t.Key == spec.TargetMethod).Count();
-            var activeField = slotsType.Fields.First(f => f.Name == "IsActive_" + spec.TargetMethod);
+            int expectedCount = targets.First(t => t.Key == spec.TargetFieldKey).Count();
+            var activeField = slotsType.Fields.First(f => f.Name == "IsActive_" + spec.TargetFieldKey);
 
             il.Append(il.Create(OpCodes.Ldsfld, countField));
             il.Append(il.Create(OpCodes.Ldc_I4, expectedCount));
@@ -1248,6 +1682,261 @@ public class Program
         il.Append(il.Create(OpCodes.Stsfld, slotField));
     }
 
+    private static void EmitBindStatelessClosureSlot(
+        ILProcessor il,
+        AssemblyDefinition hooksAsm,
+        FieldDefinition slotField,
+        SlotBindingRule rule,
+        VariableDefinition manipAsmVar)
+    {
+        var hooksModule = hooksAsm.MainModule;
+        var sysRuntimeAsm = hooksModule.AssemblyReferences.First(a => a.Name == "System.Runtime");
+
+        var assemblyRef = new TypeReference("System.Reflection", "Assembly", hooksModule, sysRuntimeAsm);
+        var typeRef = new TypeReference("System", "Type", hooksModule, sysRuntimeAsm);
+        var methodInfoRef = new TypeReference("System.Reflection", "MethodInfo", hooksModule, sysRuntimeAsm);
+
+        var getTypeRef = hooksModule.ImportReference(typeof(Assembly).GetMethod("GetType", new[] { typeof(string) }));
+        var getMethodRef = hooksModule.ImportReference(typeof(Type).GetMethod("GetMethod", new[] { typeof(string), typeof(BindingFlags) }));
+        var createDelegateRef = hooksModule.ImportReference(
+            typeof(Delegate).GetMethod("CreateDelegate", new[] { typeof(Type), typeof(object), typeof(MethodInfo) }));
+        var createInstanceRef = hooksModule.ImportReference(
+            typeof(Activator).GetMethod("CreateInstance", new[] { typeof(Type) }));
+        var getTypeFromHandleRef = hooksModule.ImportReference(
+            typeof(Type).GetMethod("GetTypeFromHandle", new[] { typeof(RuntimeTypeHandle) }));
+
+        // typeof(DelegateType)
+        il.Append(il.Create(OpCodes.Ldtoken, slotField.FieldType));
+        il.Append(il.Create(OpCodes.Call, getTypeFromHandleRef));
+
+        // target = Activator.CreateInstance(manipAsm.GetType(DeclaringType))
+        il.Append(il.Create(OpCodes.Ldloc, manipAsmVar));
+        il.Append(il.Create(OpCodes.Ldstr, rule.DeclaringType));
+        il.Append(il.Create(OpCodes.Callvirt, getTypeRef));
+        il.Append(il.Create(OpCodes.Call, createInstanceRef));
+
+        // method = manipAsm.GetType(DeclaringType).GetMethod(MethodName, 60)
+        il.Append(il.Create(OpCodes.Ldloc, manipAsmVar));
+        il.Append(il.Create(OpCodes.Ldstr, rule.DeclaringType));
+        il.Append(il.Create(OpCodes.Callvirt, getTypeRef));
+        il.Append(il.Create(OpCodes.Ldstr, rule.MethodName));
+        il.Append(il.Create(OpCodes.Ldc_I4, 60)); // Public | NonPublic | Static | Instance
+        il.Append(il.Create(OpCodes.Callvirt, getMethodRef));
+
+        // (DelegateType)Delegate.CreateDelegate(type, target, method)
+        il.Append(il.Create(OpCodes.Call, createDelegateRef));
+        il.Append(il.Create(OpCodes.Castclass, slotField.FieldType));
+        il.Append(il.Create(OpCodes.Stsfld, slotField));
+    }
+
+    // Emitted runtime rebuild of a closure display class. The build-time capture snapshot is
+    // constants / null / closures over fieldless holders, so the class is reconstructible with
+    // reflection: Assembly.GetType(+MakeGenericType) -> Activator.CreateInstance -> SetField for
+    // each capture -> Delegate.CreateDelegate. Same reflection surface the other slot binders use.
+    private static void EmitBindDisplayClassSlot(
+        ILProcessor il,
+        AssemblyDefinition hooksAsm,
+        FieldDefinition slotField,
+        SlotBindingRule rule,
+        VariableDefinition manipAsmVar)
+    {
+        var ctx = new CaptureEmitContext(hooksAsm, il, manipAsmVar);
+
+        // displayType
+        ctx.EmitClosedTypePush(rule.DisplayType, rule.DisplayGenericArgs);
+        var displayTypeVar = ctx.NewLocal(hooksAsm.MainModule.TypeSystem.Object, "displayType");
+        il.Append(il.Create(OpCodes.Stloc, displayTypeVar));
+
+        // display = Activator.CreateInstance(displayType)
+        il.Append(il.Create(OpCodes.Ldloc, displayTypeVar));
+        il.Append(il.Create(OpCodes.Call, ctx.CreateInstance));
+        var displayObjVar = ctx.NewLocal(hooksAsm.MainModule.TypeSystem.Object, "displayObj");
+        il.Append(il.Create(OpCodes.Stloc, displayObjVar));
+
+        // each capture: displayType.GetField(name, 60).SetValue(display, <rebuilt value>)
+        foreach (var capture in rule.Captures)
+            ctx.EmitFieldSet(displayTypeVar, displayObjVar, capture);
+
+        // slot = (DelegateType)Delegate.CreateDelegate(typeof(DelegateType), display,
+        //     displayType.GetMethod(rule.MethodName, 60))
+        il.Append(il.Create(OpCodes.Ldtoken, slotField.FieldType));
+        il.Append(il.Create(OpCodes.Call, ctx.GetTypeFromHandle));
+        il.Append(il.Create(OpCodes.Ldloc, displayObjVar));
+        EmitClosedTypeMethodLookup(il, ctx, displayTypeVar, rule.MethodName);
+        il.Append(il.Create(OpCodes.Call, ctx.CreateDelegateTarget));
+        il.Append(il.Create(OpCodes.Castclass, slotField.FieldType));
+        il.Append(il.Create(OpCodes.Stsfld, slotField));
+    }
+
+    private static void EmitClosedTypeMethodLookup(ILProcessor il, CaptureEmitContext ctx, VariableDefinition typeVar, string methodName)
+    {
+        il.Append(il.Create(OpCodes.Ldloc, typeVar));
+        il.Append(il.Create(OpCodes.Ldstr, methodName));
+        il.Append(il.Create(OpCodes.Ldc_I4, 60)); // Public|NonPublic|Instance|Static
+        il.Append(il.Create(OpCodes.Callvirt, ctx.GetMethod));
+    }
+
+    // Reflection handles and locals shared by the capture-rebuild emitters.
+    private sealed class CaptureEmitContext
+    {
+        public readonly ModuleDefinition Module;
+        public readonly ILProcessor Il;
+        public readonly VariableDefinition ManipAsmVar;
+        public readonly MethodReference GetTypeFromHandle;
+        public readonly MethodReference MakeGenericType;
+        public readonly MethodReference CreateInstance;
+        public readonly MethodReference GetType;
+        public readonly MethodReference GetMethod;
+        public readonly MethodReference GetField;
+        public readonly MethodReference SetValue;
+        public readonly MethodReference CreateDelegateTarget;
+        public readonly TypeReference TypeRef;
+        public readonly TypeReference DelegateRef;
+        private readonly MethodDefinition ownerMethod;
+        private int nextVar = -1;
+
+        public CaptureEmitContext(AssemblyDefinition hooksAsm, ILProcessor il, VariableDefinition manipAsmVar)
+        {
+            Module = hooksAsm.MainModule;
+            Il = il;
+            ManipAsmVar = manipAsmVar;
+            ownerMethod = il.Body.Method;
+            TypeRef = Module.ImportReference(typeof(Type));
+            DelegateRef = Module.ImportReference(typeof(Delegate));
+            GetTypeFromHandle = Module.ImportReference(typeof(Type).GetMethod("GetTypeFromHandle", new[] { typeof(RuntimeTypeHandle) }));
+            MakeGenericType = Module.ImportReference(typeof(Type).GetMethod("MakeGenericType", new[] { typeof(Type[]) }));
+            CreateInstance = Module.ImportReference(typeof(Activator).GetMethod("CreateInstance", new[] { typeof(Type) }));
+            GetType = Module.ImportReference(typeof(Assembly).GetMethod("GetType", new[] { typeof(string) }));
+            GetMethod = Module.ImportReference(typeof(Type).GetMethod("GetMethod", new[] { typeof(string), typeof(BindingFlags) }));
+            GetField = Module.ImportReference(typeof(Type).GetMethod("GetField", new[] { typeof(string), typeof(BindingFlags) }));
+            SetValue = Module.ImportReference(typeof(FieldInfo).GetMethod("SetValue", new[] { typeof(object), typeof(object) }));
+            CreateDelegateTarget = Module.ImportReference(typeof(Delegate).GetMethod("CreateDelegate", new[] { typeof(Type), typeof(object), typeof(MethodInfo) }));
+        }
+
+        public VariableDefinition NewLocal(TypeReference type, string name)
+        {
+            var v = new VariableDefinition(type);
+            ownerMethod.Body.Variables.Add(v);
+            nextVar = ownerMethod.Body.Variables.Count - 1;
+            return v;
+        }
+
+        // Push the Type for `openName` (Assembly.GetType), closed over `args` when given.
+        public void EmitClosedTypePush(string openName, List<Type> args)
+        {
+            Il.Append(Il.Create(OpCodes.Ldloc, ManipAsmVar));
+            Il.Append(Il.Create(OpCodes.Ldstr, openName));
+            Il.Append(Il.Create(OpCodes.Callvirt, GetType));
+            if (args == null || args.Count == 0) return;
+            Il.Append(Il.Create(OpCodes.Ldc_I4, args.Count));
+            Il.Append(Il.Create(OpCodes.Newarr, TypeRef));
+            for (int a = 0; a < args.Count; a++)
+            {
+                Il.Append(Il.Create(OpCodes.Dup));
+                Il.Append(Il.Create(OpCodes.Ldc_I4, a));
+                Il.Append(Il.Create(OpCodes.Ldtoken, Module.ImportReference(args[a])));
+                Il.Append(Il.Create(OpCodes.Call, GetTypeFromHandle));
+                Il.Append(Il.Create(OpCodes.Stelem_Ref));
+            }
+            Il.Append(Il.Create(OpCodes.Callvirt, MakeGenericType));
+        }
+
+        // typeVar.GetField(capture.FieldName, 60).SetValue(objVar, <rebuilt value>)
+        public void EmitFieldSet(VariableDefinition typeVar, VariableDefinition objVar, CaptureBinding capture)
+        {
+            Il.Append(Il.Create(OpCodes.Ldloc, typeVar));
+            Il.Append(Il.Create(OpCodes.Ldstr, capture.FieldName));
+            Il.Append(Il.Create(OpCodes.Ldc_I4, 60));
+            Il.Append(Il.Create(OpCodes.Callvirt, GetField));
+            Il.Append(Il.Create(OpCodes.Ldloc, objVar));
+            EmitValuePush(capture);
+            Il.Append(Il.Create(OpCodes.Callvirt, SetValue));
+        }
+
+        public void EmitValuePush(CaptureBinding capture)
+        {
+            switch (capture.Kind)
+            {
+                case "Null":
+                    Il.Append(Il.Create(OpCodes.Ldnull));
+                    return;
+                case "Constant":
+                    EmitConstantPush(capture.Value);
+                    return;
+                case "StaticDelegate":
+                case "StatelessClosure":
+                case "NestedDisplay":
+                    EmitDelegatePush(capture);
+                    return;
+                default:
+                    throw new NotSupportedException($"Capture {capture.FieldName} has unknown kind {capture.Kind}. Fail closed.");
+            }
+        }
+
+        private void EmitConstantPush(object value)
+        {
+            switch (value)
+            {
+                case bool b: Il.Append(Il.Create(b ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0)); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(bool)))); return;
+                case byte v: Il.Append(Il.Create(OpCodes.Ldc_I4, v)); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(byte)))); return;
+                case sbyte v: Il.Append(Il.Create(OpCodes.Ldc_I4, v)); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(sbyte)))); return;
+                case short v: Il.Append(Il.Create(OpCodes.Ldc_I4, v)); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(short)))); return;
+                case ushort v: Il.Append(Il.Create(OpCodes.Ldc_I4, v)); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(ushort)))); return;
+                case int v: Il.Append(Il.Create(OpCodes.Ldc_I4, v)); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(int)))); return;
+                case uint v: Il.Append(Il.Create(OpCodes.Ldc_I4, unchecked((int)v))); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(uint)))); return;
+                case long v: Il.Append(Il.Create(OpCodes.Ldc_I8, v)); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(long)))); return;
+                case ulong v: Il.Append(Il.Create(OpCodes.Ldc_I8, unchecked((long)v))); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(ulong)))); return;
+                case char v: Il.Append(Il.Create(OpCodes.Ldc_I4, v)); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(char)))); return;
+                case float v: Il.Append(Il.Create(OpCodes.Ldc_R4, v)); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(float)))); return;
+                case double v: Il.Append(Il.Create(OpCodes.Ldc_R8, v)); Il.Append(Il.Create(OpCodes.Box, Module.ImportReference(typeof(double)))); return;
+                case string s: Il.Append(Il.Create(OpCodes.Ldstr, s)); return;
+                default:
+                    throw new NotSupportedException($"Capture constant of type {value.GetType()} cannot be emitted. Fail closed.");
+            }
+        }
+
+        // Push the rebuilt delegate: CreateDelegate(closed delegate type, target, method).
+        public void EmitDelegatePush(CaptureBinding capture)
+        {
+            var holderTypeVar = NewLocal(TypeRef, "holderType");
+            EmitClosedTypePush(capture.DeclaringType ?? capture.DisplayType, capture.GenericArgs ?? capture.DisplayGenericArgs);
+            Il.Append(Il.Create(OpCodes.Stloc, holderTypeVar));
+
+            // typeof(delegate type)
+            Il.Append(Il.Create(OpCodes.Ldtoken, Module.ImportReference(capture.DelegateType)));
+            Il.Append(Il.Create(OpCodes.Call, GetTypeFromHandle));
+
+            // target
+            if (capture.Kind == "StaticDelegate") Il.Append(Il.Create(OpCodes.Ldnull));
+            else if (capture.Kind == "StatelessClosure")
+            {
+                Il.Append(Il.Create(OpCodes.Ldloc, holderTypeVar));
+                Il.Append(Il.Create(OpCodes.Call, CreateInstance));
+            }
+            else EmitDisplayInstancePush(capture, holderTypeVar); // NestedDisplay
+
+            // method
+            Il.Append(Il.Create(OpCodes.Ldloc, holderTypeVar));
+            Il.Append(Il.Create(OpCodes.Ldstr, capture.MethodName));
+            Il.Append(Il.Create(OpCodes.Ldc_I4, 60));
+            Il.Append(Il.Create(OpCodes.Callvirt, GetMethod));
+
+            Il.Append(Il.Create(OpCodes.Call, CreateDelegateTarget));
+        }
+
+        // Push a rebuilt display instance for a nested display class (its type is already in `holderTypeVar`).
+        private void EmitDisplayInstancePush(CaptureBinding capture, VariableDefinition holderTypeVar)
+        {
+            Il.Append(Il.Create(OpCodes.Ldloc, holderTypeVar));
+            Il.Append(Il.Create(OpCodes.Call, CreateInstance));
+            var objVar = NewLocal(Module.TypeSystem.Object, "nestedDisplay");
+            Il.Append(Il.Create(OpCodes.Stloc, objVar));
+            foreach (var sub in capture.Captures)
+                EmitFieldSet(holderTypeVar, objVar, sub);
+            Il.Append(Il.Create(OpCodes.Ldloc, objVar));
+        }
+    }
+
     private static void BuildUnregisterBody(
         MethodDefinition unregMethod,
         AssemblyDefinition hooksAsm,
@@ -1313,6 +2002,13 @@ public class Program
             il.Append(il.Create(OpCodes.Call, stringEqRef));
             il.Append(il.Create(OpCodes.Brfalse, nextLabel));
 
+            il.Append(il.Create(OpCodes.Ldarg_0));
+            il.Append(il.Create(OpCodes.Callvirt, getDeclaringTypeRef));
+            il.Append(il.Create(OpCodes.Callvirt, getTypeFullNameRef));
+            il.Append(il.Create(OpCodes.Ldstr, spec.TargetType));
+            il.Append(il.Create(OpCodes.Call, stringEqRef));
+            il.Append(il.Create(OpCodes.Brfalse, nextLabel));
+
             il.Append(il.Create(OpCodes.Ldloc_1));
             il.Append(il.Create(OpCodes.Ldstr, spec.ManipulatorDeclaringType));
             il.Append(il.Create(OpCodes.Call, stringEqRef));
@@ -1324,11 +2020,11 @@ public class Program
             il.Append(il.Create(OpCodes.Brfalse, nextLabel));
 
             // Deactivate selector and clear slots
-            var activeField = slotsType.Fields.First(f => f.Name == "IsActive_" + spec.TargetMethod);
+            var activeField = slotsType.Fields.First(f => f.Name == "IsActive_" + spec.TargetFieldKey);
             il.Append(il.Create(OpCodes.Ldc_I4_0));
             il.Append(il.Create(OpCodes.Stsfld, activeField));
 
-            var countField = slotsType.Fields.First(f => f.Name == "RegisteredCount_" + spec.TargetMethod);
+            var countField = slotsType.Fields.First(f => f.Name == "RegisteredCount_" + spec.TargetFieldKey);
             il.Append(il.Create(OpCodes.Ldc_I4_0));
             il.Append(il.Create(OpCodes.Stsfld, countField));
 
@@ -1400,11 +2096,11 @@ public class Program
             il.Append(il.Create(OpCodes.Brfalse, nextLabel));
 
             // Deactivate and clear
-            var activeField = slotsType.Fields.First(f => f.Name == "IsActive_" + spec.TargetMethod);
+            var activeField = slotsType.Fields.First(f => f.Name == "IsActive_" + spec.TargetFieldKey);
             il.Append(il.Create(OpCodes.Ldc_I4_0));
             il.Append(il.Create(OpCodes.Stsfld, activeField));
 
-            var countField = slotsType.Fields.First(f => f.Name == "RegisteredCount_" + spec.TargetMethod);
+            var countField = slotsType.Fields.First(f => f.Name == "RegisteredCount_" + spec.TargetFieldKey);
             il.Append(il.Create(OpCodes.Ldc_I4_0));
             il.Append(il.Create(OpCodes.Stsfld, countField));
 

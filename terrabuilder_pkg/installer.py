@@ -206,7 +206,7 @@ def find_mod_files() -> tuple[list[dict], list[str]]:
 def check_mod_file(mod: dict, files: dict[str, dict], dlls: Path, release: Path, workdir: Path,
                    tc: tclib.Toolchain) -> None:
     """Set mod["problem"] when the build cannot use the package, and mod["report"] with what the
-    hook scanner found: hook counts and members that tModLoader 2026.7.3.0 no longer has. `dlls`
+    hook scanner found: hook counts and members that the pinned tModLoader no longer has. `dlls`
     is the tModLoader patch stage (cli.tmod_dlls_stage) of `release`: the scan reads its
     TerrariaHooks.dll and NxFix'd tModLoader.dll, the assemblies the build lowers hooks against."""
     problem = loader_version_problem(mod["loader_version"])
@@ -254,9 +254,14 @@ def check_mod_file(mod: dict, files: dict[str, dict], dlls: Path, release: Path,
             inventory = json.loads(inventory_path.read_text())
             def mine(entries):
                 return sum(1 for e in entries if any(r.get("mod") in own for r in e.get("registrations", [])))
+            # CONDITIONAL_CROSS_MOD sites target other mods and are guarded (never register), like
+            # the mod-set build treats them; they are reported but never a problem here.
             result = {"on_hooks": mine(inventory["on_hooks"]), "il_hooks": mine(inventory["il_hooks"]),
                       "detours": mine(inventory["runtime_detours"]),
-                      "unsupported": [u for u in inventory["unsupported"] if u["mod"] in own],
+                      "unsupported": [u for u in inventory["unsupported"]
+                                      if u["mod"] in own and u["reason_code"] != "CONDITIONAL_CROSS_MOD"],
+                      "conditional": sum(1 for u in inventory["unsupported"]
+                                         if u["mod"] in own and u["reason_code"] == "CONDITIONAL_CROSS_MOD"),
                       "missing": [m for m in inventory.get("missing_members", []) if m["mod"] in own]}
         shutil.rmtree(folder, ignore_errors=True)
         record.write_text(json.dumps(result, indent=2) + "\n")
@@ -264,6 +269,9 @@ def check_mod_file(mod: dict, files: dict[str, dict], dlls: Path, release: Path,
         mod["problem"] = "the hook check failed: " + result["error"]
         return
     lines = [f"{result['on_hooks']} On hooks, {result['il_hooks']} IL hooks, {result['detours']} runtime detours."]
+    if result.get("conditional"):
+        lines.append(f"{result['conditional']} hook registrations target other mods and stay inactive "
+                     "when those mods are absent.")
     if result["unsupported"]:
         codes = sorted({u["reason_code"] for u in result["unsupported"]})
         mod["problem"] = f"{len(result['unsupported'])} hook registrations can't be converted ({', '.join(codes)})"

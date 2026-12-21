@@ -237,6 +237,23 @@ public class TargetResolver
         return null;
     }
 
+    // A target picked from a whole type by a closed predicate over Type.GetMethods() (Daybreak's
+    // `typeof(Mod).GetMethods().Single(m => m.Name.Equals("AddContent") && !m.IsGenericMethod)`):
+    // the predicate is evaluated against every method of the tML type, and the search succeeds only
+    // when exactly one method matches, which is what Single/FirstOrDefault yields at runtime.
+    public HookTarget? ResolvePredicateTarget(string typeFullName, MethodDefinition predicate)
+    {
+        string normalized = typeFullName.Replace('/', '+');
+        if (!_tmlTypes.TryGetValue(normalized, out var td))
+        {
+            normalized = typeFullName.Replace('+', '/');
+            _tmlTypes.TryGetValue(normalized, out td);
+        }
+        if (td == null) return null;
+        var matches = td.Methods.Where(m => MethodBaseResolver.TryEvaluateClosedPredicate(predicate, m)).ToList();
+        return matches.Count == 1 ? CreateTargetFromMethodDefinition(matches[0]) : null;
+    }
+
     // The tModLoader method a resolved target names; null for targets in other assemblies.
     public MethodDefinition? FindTmlMethod(HookTarget? target)
     {

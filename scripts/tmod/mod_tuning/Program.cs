@@ -88,18 +88,26 @@ for (int i = 0; i < attributes.Count; i++)
 
 if (name == "FargowiltasSouls")
 {
-    var notification = module.GetType("FargowiltasSouls.Content.UI.NoMusicNotification")
-        ?? throw new InvalidOperationException("FargowiltasSouls: NoMusicNotification not found");
-    var update = notification.Methods.Single(m => m.Name == "Update" && !m.HasParameters && !m.IsStatic);
-    var holds = update.Body.Instructions.Where(i => i.OpCode.Code == Code.Ldc_I4 && (int)i.Operand == 200
-        && i.Previous is { OpCode.Code: Code.Ldfld, Operand: FieldReference { Name: "timeLeft" } field }
-        && field.DeclaringType.FullName == notification.FullName
-        && i.Next?.OpCode.Code == Code.Cgt).ToList();
-    if (holds.Count != 1)
-        throw new InvalidOperationException($"FargowiltasSouls: expected one `timeLeft > 200` hold in {update.FullName}, found {holds.Count}");
-    holds[0].Operand = -1;
-    Console.WriteLine("FIX FargowiltasSouls NoMusicNotification.Update: timer no longer holds at 200; the banner dismisses itself after 5 s");
-    changed = true;
+    // 1.7.3.x-only: the banner is gone in 2.0, where FargowiltasMusic is a required
+    // modReference, so a "music mod not found" notice cannot be shown at all.
+    var notification = module.GetType("FargowiltasSouls.Content.UI.NoMusicNotification");
+    if (notification is null)
+    {
+        Console.WriteLine("SKIP FargowiltasSouls NoMusicNotification banner fix (type not in this build)");
+    }
+    else
+    {
+        var update = notification.Methods.Single(m => m.Name == "Update" && !m.HasParameters && !m.IsStatic);
+        var holds = update.Body.Instructions.Where(i => i.OpCode.Code == Code.Ldc_I4 && (int)i.Operand == 200
+            && i.Previous is { OpCode.Code: Code.Ldfld, Operand: FieldReference { Name: "timeLeft" } field }
+            && field.DeclaringType.FullName == notification.FullName
+            && i.Next?.OpCode.Code == Code.Cgt).ToList();
+        if (holds.Count != 1)
+            throw new InvalidOperationException($"FargowiltasSouls: expected one `timeLeft > 200` hold in {update.FullName}, found {holds.Count}");
+        holds[0].Operand = -1;
+        Console.WriteLine("FIX FargowiltasSouls NoMusicNotification.Update: timer no longer holds at 200; the banner dismisses itself after 5 s");
+        changed = true;
+    }
 }
 
 if (!changed)

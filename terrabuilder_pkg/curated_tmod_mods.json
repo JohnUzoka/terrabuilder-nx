@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "loader": "tModLoader 1.4.4.x / 2026.7.3.0",
+  "loader": "tModLoader 1.4.4.x / 2026.10.3.1",
   "mods": [
     {
       "id": "Luminance",
@@ -15,23 +15,8 @@
       "dependencies": [],
       "patches": ["Luminance-1.0.3-tml-2026.7.patch"],
       "tested": true,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
-      "notes": "Library mod; tested package metadata version 1.0.3, loader 2026.7.3.0. A recorded compatibility patch replaces obsolete unnamed SetFactory usage required by current tML 1.4.4.9 ModCompile."
-    },
-    {
-      "id": "Fargowiltas",
-      "name": "Fargowiltas",
-      "display_name": "Fargo's Mutant Mod",
-      "version": "3.3.6.7",
-      "repo": "https://github.com/Fargowilta/Fargowiltas.git",
-      "commit": "0153d4aacd4bfaa02984ea1dd610b92e4deca201",
-      "ref": "refs/heads/master",
-      "license": "MIT",
-      "spdx_license": "MIT",
-      "dependencies": [],
-      "tested": true,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
-      "notes": "Pinned to the upstream commit whose build.txt reports version 3.3.6.7."
+      "build_requirements": [".NET 10 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
+      "notes": "Library mod; tested package metadata version 1.0.3, loader 2026.7.3.0 (not retested on 2026.10). A recorded compatibility patch replaces obsolete unnamed SetFactory usage required by current tML 1.4.4.9 ModCompile. The Fargo 2.0 set does not depend on it: Daybreak only weak-references Luminance at runtime and compiles against its own shipped compat copy."
     },
     {
       "id": "StructureHelper",
@@ -47,23 +32,84 @@
       "patches": ["StructureHelper-3.1.1-disable-assgen.patch", "StructureHelper-3.1.1-generated-assets.patch"],
       "tested": true,
       "library_only": true,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
-      "notes": "Bundled as lib/StructureHelper.dll inside the tested Fargo's Souls package; source tag 3.1.1 matches build.txt. Recorded patches replace AssGen 3.0.0's Windows-path-only source generation with the equivalent asset wrapper for Linux container builds."
+      "build_requirements": [".NET 10 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
+      "notes": "Tested against the 1.7.3.7-era set; not needed by the 2.0 set, whose repos carry their own lib/StructureHelper.dll copies (the Fargo's Souls copy is shared at runtime; see the FargowiltasSouls/FargoSeeds notes). Source tag 3.1.1 matches build.txt. Recorded patches replace AssGen 3.0.0's Windows-path-only source generation with the equivalent asset wrapper for Linux container builds."
+    },
+    {
+      "id": "Fargowiltas",
+      "name": "Fargowiltas",
+      "display_name": "Fargo's Mutant Mod",
+      "version": "3.4.0.1",
+      "repo": "https://github.com/Fargo-Team/FargosMutantMod.git",
+      "commit": "790bc4ee70339140d96bae6419a3088f8365682e",
+      "ref": "refs/heads/master",
+      "license": "Not declared (source-available)",
+      "spdx_license": "NOASSERTION",
+      "dependencies": [],
+      "tested": true,
+      "build_requirements": [".NET 10 SDK", "Tomat.Terraria.ModLoader.Sdk 2.1.3 (NuGet)"],
+      "notes": "Pinned to the Fargo-Team master commit whose build.txt reports version 3.4.0.1; Fargo's Souls 2.0 requires modReferences Fargowiltas@3.3.6."
+    },
+    {
+      "id": "FargoSeeds",
+      "name": "FargoSeeds",
+      "display_name": "Fargo's Best of Both Worlds",
+      "version": "1.0.2",
+      "repo": "https://github.com/Fargo-Team/BestOfBothWorlds.git",
+      "commit": "f48c305a5b840022c63f5cd24f38e7b6a011bf91",
+      "ref": "refs/heads/2.0",
+      "license": "Not declared (source-available)",
+      "spdx_license": "NOASSERTION",
+      "dependencies": [],
+      "tested": true,
+      "build_requirements": [".NET 10 SDK", "Tomat.Terraria.ModLoader.Sdk 2.1.3 (NuGet)"],
+      "notes": "Package name FargoSeeds, which Fargo's Souls 2.0 requires at modReferences FargoSeeds@1.0. Uses C# 14 extension blocks. The checkout ships its own lib/StructureHelper.dll copy (different bytes from Fargo's Souls'); staging keeps one shared copy, and the other copy's member and dllReferences entry are rewritten out of the package (prepare_modset.py)."
+    },
+    {
+      "id": "FargowiltasMusic",
+      "name": "FargowiltasMusic",
+      "display_name": "Fargo's Music Mod",
+      "version": "0.1.7.4",
+      "repo": "https://github.com/Fargo-Team/FargowiltasMusic.git",
+      "commit": "93ce012c14a254c30b0ee0c1f2d415c41336fb2a",
+      "ref": "refs/heads/master",
+      "license": "Not declared (source-available)",
+      "spdx_license": "NOASSERTION",
+      "dependencies": [],
+      "tested": true,
+      "build_requirements": [".NET 10 SDK", "Tomat.Terraria.ModLoader.Sdk 2.1.3 (NuGet)"],
+      "notes": "Pinned to Fargo-Team master; its in-repo build.txt still says 0.1.7.4 (newer versions ship on ModReader only), and Fargo's Souls 2.0 references it unpinned."
+    },
+    {
+      "id": "Daybreak",
+      "name": "Daybreak",
+      "display_name": "Daybreak",
+      "version": "2.4.1",
+      "repo": "https://github.com/gold-meridian/daybreak-mod.git",
+      "commit": "c593b929f88436cc93c9962be3a73be6df67a1e6",
+      "ref": "refs/heads/master",
+      "subdir": "src/Daybreak",
+      "license": "Not declared (source-available)",
+      "spdx_license": "NOASSERTION",
+      "dependencies": [],
+      "tested": true,
+      "build_requirements": [".NET 10 SDK", "Tomat.Terraria.ModLoader.Sdk 2.1.3 (NuGet)"],
+      "notes": "Required by Fargo's Souls 2.0 at modReferences Daybreak. Uses C# 14 extension blocks and the field keyword, with Roslyn analyzers/source generators in the solution; the standalone src/Daybreak project builds without the LiquidSlopesPatch sibling. Compile-time Luminance reference comes from the checkout's shipped compat copy; at runtime Luminance is a weak reference only. Package side is NoSync."
     },
     {
       "id": "FargowiltasSouls",
       "name": "FargowiltasSouls",
       "display_name": "Fargo's Souls Mod",
-      "version": "1.7.3.7",
-      "repo": "https://github.com/Fargowilta/FargowiltasSouls.git",
-      "commit": "226fadeadbe3422785a7708ba2cdf53bd8548c00",
-      "ref": "refs/heads/master",
-      "license": "MIT",
-      "spdx_license": "MIT",
-      "dependencies": ["Fargowiltas", "Luminance", "StructureHelper"],
+      "version": "2.0",
+      "repo": "https://github.com/Fargo-Team/FargosSoulsMod.git",
+      "commit": "1e2cec9166ff799881389df66d202fd0043f2d78",
+      "ref": "refs/heads/2.0",
+      "license": "Not declared (source-available)",
+      "spdx_license": "NOASSERTION",
+      "dependencies": ["Fargowiltas", "FargoSeeds", "FargowiltasMusic", "Daybreak"],
       "tested": true,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets", "built Fargowiltas.dll", "built Luminance.dll", "built StructureHelper.dll"],
-      "notes": "Primary tested content mod. Known Switch performance: in-world median about 55 fps on hardware (v16, run 42)."
+      "build_requirements": [".NET 10 SDK", "Tomat.Terraria.ModLoader.Sdk 2.1.3 (NuGet)"],
+      "notes": "Primary content mod (2.0 \"Returnal\", the 2.0 branch). build.txt references Fargowiltas@3.3.6, FargoSeeds@1.0, FargowiltasMusic, Daybreak; the checkout compiles against its own lib/StructureHelper.dll and lib/refs stub DLLs, which the ModLoader SDK resolves from the checkout. Its package carries the canonical StructureHelper.dll (107,520 bytes) as lib/StructureHelper.dll. Known Switch performance baseline is the 1.7.3.7-era set (in-world median about 55 fps on hardware, v16 run 42); 2.0 was not yet measured at the time of this pin."
     },
     {
       "id": "RecipeBrowser",
@@ -77,8 +123,8 @@
       "spdx_license": "NOASSERTION",
       "dependencies": [],
       "tested": false,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
-      "notes": "Hooks On_Recipe.FindRecipes and On_Player.AdjTiles, lowered offline. The Armor Sets tab computes every head/body/legs combination synchronously on first open; with Fargo's content expect a long pause. Opens only by hotkey (default ], unassigned until set in Settings > Controls). Its search boxes cannot receive text on this build."
+      "build_requirements": [".NET 10 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
+      "notes": "Hooks On_Recipe.FindRecipes and On_Player.AdjTiles, lowered offline. The Armor Sets tab computes every head/body/legs combination synchronously on first open; with Fargo's content expect a long pause. Opens only by hotkey (default ], unassigned until set in Settings > Controls). Its search boxes cannot receive text on this build. Pinned build was last run against loader 2026.7.3.0."
     },
     {
       "id": "BossChecklist",
@@ -92,8 +138,8 @@
       "spdx_license": "NOASSERTION",
       "dependencies": [],
       "tested": false,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
-      "notes": "Hooks On_Player.ApplyMusicBox and On_Main.UpdateTime_StartDay/StartNight (ref bool), lowered offline. Fargo's Souls registers its bosses through Boss Checklist's Mod.Call API. The checklist opens only by hotkey (default P); the Boss Log by hotkey (default L) or the book button in the inventory. Both hotkeys stay unassigned until set in Settings > Controls."
+      "build_requirements": [".NET 10 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
+      "notes": "Hooks On_Player.ApplyMusicBox and On_Main.UpdateTime_StartDay/StartNight (ref bool), lowered offline. Fargo's Souls registers its bosses through Boss Checklist's Mod.Call API. The checklist opens only by hotkey (default P); the Boss Log by hotkey (default L) or the book button in the inventory. Both hotkeys stay unassigned until set in Settings > Controls. Pinned build was last run against loader 2026.7.3.0."
     },
     {
       "id": "WheresMyItems",
@@ -107,8 +153,8 @@
       "spdx_license": "NOASSERTION",
       "dependencies": [],
       "tested": false,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
-      "notes": "Pinned to the net8 project fix of the 0.8 release. No hooks. Opens only by hotkey (default Delete, unassigned until set in Settings > Controls). Its search, which also covers Magic Storage hearts when Magic Storage is loaded, is a text box that cannot receive text on this build, so it cannot search."
+      "build_requirements": [".NET 10 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
+      "notes": "Pinned to the net8 project fix of the 0.8 release. No hooks. Opens only by hotkey (default Delete, unassigned until set in Settings > Controls). Its search, which also covers Magic Storage hearts when Magic Storage is loaded, is a text box that cannot receive text on this build, so it cannot search. Pinned build was last run against loader 2026.7.3.0."
     },
     {
       "id": "CheatSheet",
@@ -122,8 +168,8 @@
       "spdx_license": "NOASSERTION",
       "dependencies": [],
       "tested": false,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
-      "notes": "No hooks. Steam-only online schematics are disabled upstream. Its exception reporter uploads errors over HTTP. Some panels read the raw mouse, so use touch; searches cannot receive text on this build. The hotbar opens from its tab at the bottom of the screen or by hotkey (default K, unassigned until set in Settings > Controls) and hides HERO's Mod's toolbar while shown."
+      "build_requirements": [".NET 10 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
+      "notes": "No hooks. Steam-only online schematics are disabled upstream. Its exception reporter uploads errors over HTTP. Some panels read the raw mouse, so use touch; searches cannot receive text on this build. The hotbar opens from its tab at the bottom of the screen or by hotkey (default K, unassigned until set in Settings > Controls) and hides HERO's Mod's toolbar while shown. Pinned build was last run against loader 2026.7.3.0."
     },
     {
       "id": "HEROsMod",
@@ -137,8 +183,8 @@
       "spdx_license": "GPL-3.0-only",
       "dependencies": [],
       "tested": false,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
-      "notes": "Hooks On_Player.ChatColor and On_NPC.SpawnOnPlayer, lowered offline. Its UI reads the raw mouse, so use touch; text fields cannot receive text on this build. At 1280x720 its toolbar covers the inventory's Settings button and Boss Checklist's Boss Log button; collapse it with the tab above it. In multiplayer the first registered account becomes admin."
+      "build_requirements": [".NET 10 SDK", "tModLoader 1.4.4.x release with tMLMod.targets"],
+      "notes": "Hooks On_Player.ChatColor and On_NPC.SpawnOnPlayer, lowered offline. Its UI reads the raw mouse, so use touch; text fields cannot receive text on this build. At 1280x720 its toolbar covers the inventory's Settings button and Boss Checklist's Boss Log button; collapse it with the tab above it. In multiplayer the first registered account becomes admin. Pinned build was last run against loader 2026.7.3.0."
     },
     {
       "id": "SerousCommonLib",
@@ -153,8 +199,8 @@
       "dependencies": [],
       "patches": ["SerousCommonLib-1.0.6.2-aot-fast-reflection.patch", "SerousCommonLib-1.0.6.2-aot-guid-serializer.patch", "SerousCommonLib-1.0.6.2-aot-offline-il-edits.patch"],
       "tested": false,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets", "NuGet restore of Krafs.Publicizer 2.2.1"],
-      "notes": "Library mod required by Magic Storage; LICENSE.txt is the MIT text with unfilled [year] [fullname] placeholders. Recorded patches replace its Reflection.Emit field accessors and deep cloner with reflection-based equivalents (same public API, slower), replace UnsafeAccessor Guid field reads with Guid.TryWriteBytes, and let its IL edit wrapper run when edits are applied offline at build time."
+      "build_requirements": [".NET 10 SDK", "tModLoader 1.4.4.x release with tMLMod.targets", "NuGet restore of Krafs.Publicizer 2.2.1"],
+      "notes": "Library mod required by Magic Storage; LICENSE.txt is the MIT text with unfilled [year] [fullname] placeholders. Recorded patches replace its Reflection.Emit field accessors and deep cloner with reflection-based equivalents (same public API, slower), replace UnsafeAccessor Guid field reads with Guid.TryWriteBytes, and let its IL edit wrapper run when edits are applied offline at build time. Pinned build was last run against loader 2026.7.3.0."
     },
     {
       "id": "MagicStorage",
@@ -169,8 +215,8 @@
       "dependencies": ["SerousCommonLib"],
       "patches": ["MagicStorage-0.7.0.11-net8-build.patch", "MagicStorage-0.7.0.11-aot-il-edits.patch", "MagicStorage-0.7.0.11-gamepad-crafting.patch"],
       "tested": false,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets", "NuGet restore of Krafs.Publicizer 2.2.1", "built SerousCommonLib.dll"],
-      "notes": "Recorded patches reference SerousCommonLib.dll from the checkout root and drop a C# 13-only ref struct interface so the .NET 8 SDK builds it; express its IL edits as static manipulators and static injected calls so all 25 apply offline; and let the craft and amount buttons accept the game's click (gamepad A, touch) as well as the mouse. Its search box cannot receive text on this build. Upstream issue #295 reported storage problems in some Fargo's Souls runs (unconfirmed): check deposit, withdraw and save/reload."
+      "build_requirements": [".NET 10 SDK", "tModLoader 1.4.4.x release with tMLMod.targets", "NuGet restore of Krafs.Publicizer 2.2.1", "built SerousCommonLib.dll"],
+      "notes": "Recorded patches reference SerousCommonLib.dll from the checkout root and drop a C# 13-only ref struct interface so the .NET 8 language level builds it; express its IL edits as static manipulators and static injected calls so all 25 apply offline; and let the craft and amount buttons accept the game's click (gamepad A, touch) as well as the mouse. Its search box cannot receive text on this build. Upstream issue #295 reported storage problems in some Fargo's Souls runs (unconfirmed): check deposit, withdraw and save/reload. Pinned build was last run against loader 2026.7.3.0."
     },
     {
       "id": "AlchemistNPCLite",
@@ -185,8 +231,8 @@
       "dependencies": ["FargowiltasSouls"],
       "patches": ["AlchemistNPCLite-1.9.9-csproj.patch", "AlchemistNPCLite-1.9.9-drop-redemption-atheria-compile-refs.patch"],
       "tested": false,
-      "build_requirements": [".NET 8 SDK", "tModLoader 1.4.4.x release with tMLMod.targets", "built FargowiltasSouls.dll"],
-      "notes": "Upstream has no project file; a recorded patch adds one built against Fargo's Souls for the Operator's Fargo shops. Redemption and Shards of Atheria are not in this catalog, so a recorded patch removes only their compile-time downed-flag code and the shop entries using it. The full AlchemistNPC has no source for the current loader."
+      "build_requirements": [".NET 10 SDK", "tModLoader 1.4.4.x release with tMLMod.targets", "built FargowiltasSouls.dll"],
+      "notes": "Upstream has no project file; a recorded patch adds one built against Fargo's Souls for the Operator's Fargo shops. Redemption and Shards of Atheria are not in this catalog, so a recorded patch removes only their compile-time downed-flag code and the shop entries using it. The full AlchemistNPC has no source for the current loader. The recorded csproj patch was made against the 1.7.3.7-era Fargo's Souls layout; against the pinned 2.0 set it is untested on 2026.10."
     }
   ]
 }

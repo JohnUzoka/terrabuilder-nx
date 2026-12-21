@@ -41,12 +41,12 @@ TOOLCHAIN_BUNDLE = {
     "bytes": 287313340,
 }
 TMOD_MESA_LIB = f"{tclib.MOUNT}/mesa/lib"
-# The tModLoader release the port is built from (the GitHub zip, 941 files).
+# The tModLoader release the port is built from (the GitHub zip, 909 files).
 TMOD_RELEASE = {
-    "version": "2026.7.3.0",
-    "url": "https://github.com/tModLoader/tModLoader/releases/download/v2026.07.3.0/tModLoader.zip",
-    "zip_sha256": "6f51610f4b0f167d1620d0e8c83264ba14e047421e97d9f8053eb40e3d764e1a",
-    "dll_sha256": "d530e508b2841e66d880ce279a609624b5ab66ce8093eedfa04f47c3d12d485c",
+    "version": "2026.10.3.1",
+    "url": "https://github.com/tModLoader/tModLoader/releases/download/v2026.10.3.1/tModLoader.zip",
+    "zip_sha256": "dea9c28d015997e2f6f4222f29112cf62d456d3be183b088421ef00bf30fd7d4",
+    "dll_sha256": "a77d5c150323acb3cf12dd13c5ce2b928eeced9b99768cd59f71a81a68027141",
 }
 HOST_FNA3D = {
     "repo": "https://github.com/FNA-XNA/FNA3D.git",
@@ -55,8 +55,11 @@ HOST_FNA3D = {
     "mojoshader_commit": "abdc80360c1d4560ab8f356035dcd53ae6e9b87f",
 }
 # The FNA the tModLoader patch chain (scripts/tmod/base_dlls.py) makes from the pinned release.
-TMOD_SHARED_AUDIO_FNA_SHA256 = "a24a7545293b5b2d351544ab4a7fa3f5f739e00df02714b3c5a3c352b0767678"
-# Terraria releases whose Content/ tModLoader builds accept (tModLoader 2026.7 targets 1.4.4.9;
+# Re-recorded for 2026.10.3.1: its release FNA.dll (2492e30a...) differs from 2026.7.3.0's
+# (dea46c76...), so the patched console FNA changed too. Pending hardware audio re-verification
+# (see docs/tmodloader-optimization-runbook.md run order).
+TMOD_SHARED_AUDIO_FNA_SHA256 = "c9463a60e7bee93a823b5a1ed4997725b8c08618edc0539e98df74cc635d9a0c"
+# Terraria releases whose Content/ tModLoader builds accept (tModLoader 2026.10 targets 1.4.4.9;
 # 1.4.5 Content loads with it too).
 TMOD_CONTENT_VERSIONS = re.compile(r"1\.4\.4\.9|1\.4\.5\.\d+")
 # The dotnet_runtime fork commit the toolchain's tmod-runtime libraries were built from
@@ -734,17 +737,19 @@ def ensure_host_fna3d(workdir: Path, tmod_dir: Path) -> Path:
     return out
 
 
-def ensure_dotnet8(workdir: Path) -> Path:
-    dotnet = workdir / "dotnet8" / "dotnet"
+def ensure_mod_dotnet(workdir: Path) -> Path:
+    # The mod source build SDK. 10.0 compiles the C# 14 (extension blocks, field keyword) used by
+    # the Fargo 2.0 set and Daybreak; every mod project still targets net8.0 for the loader.
+    dotnet = workdir / "dotnet10" / "dotnet"
     if dotnet.exists():
         return dotnet
-    install_dir = workdir / "dotnet8"
+    install_dir = workdir / "dotnet10"
     install_dir.mkdir(parents=True, exist_ok=True)
     script = install_dir / "dotnet-install.sh"
     if not script.exists():
         run(["curl", "-fsSL", "https://dot.net/v1/dotnet-install.sh", "-o", str(script)])
-    run(["bash", str(script), "--channel", "8.0", "--install-dir", str(install_dir), "--runtime", "dotnet", "--no-path"])
-    run(["bash", str(script), "--channel", "8.0", "--install-dir", str(install_dir), "--no-path"])
+    run(["bash", str(script), "--channel", "10.0", "--install-dir", str(install_dir), "--runtime", "dotnet", "--no-path"])
+    run(["bash", str(script), "--channel", "10.0", "--install-dir", str(install_dir), "--no-path"])
     return dotnet
 
 
@@ -771,7 +776,7 @@ def build_mod_sources(tmod_dir: Path, mods: list[str], workdir: Path, sources: d
     # tModLoader mod projects import ../tModLoader.targets.
     shutil.copy2(tmod_dir / "tMLMod.targets", src_root / "tModLoader.targets")
     host_native = ensure_host_fna3d(workdir, tmod_dir)
-    ensure_dotnet8(workdir)
+    ensure_mod_dotnet(workdir)
     built_dlls: dict[str, Path] = {}
     built_packages: dict[str, Path] = {}
     eng = engine() or "podman"
@@ -798,13 +803,13 @@ def build_mod_sources(tmod_dir: Path, mods: list[str], workdir: Path, sources: d
                 data, _ = extract_tmod_member(Path(sources[dep_name]["path"]), dep_name + ".dll")
                 (mod_root / (dep_name + ".dll")).write_bytes(data)
         before = {p.resolve() for p in checkout.rglob("*.tmod")}
-        cmd = [eng, "run", "--rm", *user_args(eng, keep_id=False), "--entrypoint", "/tb/dotnet8/dotnet",
+        cmd = [eng, "run", "--rm", *user_args(eng, keep_id=False), "--entrypoint", "/tb/dotnet10/dotnet",
                "-e", "DOTNET_CLI_HOME=/tb/dotnet-home",
-               "-e", "DOTNET_ROOT=/tb/dotnet8",
+               "-e", "DOTNET_ROOT=/tb/dotnet10",
                "-e", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1",
                "-e", "DOTNET_CLI_TELEMETRY_OPTOUT=1",
                "-e", "HOME=/tb/tmod-home",
-               "-e", "PATH=/tb/dotnet8:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+               "-e", "PATH=/tb/dotnet10:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
                "-e", f"LD_LIBRARY_PATH=/tb/{host_native.relative_to(workdir).as_posix()}:/tml/Libraries/Native/Linux",
                "-e", "SDL_VIDEODRIVER=dummy",
                "-e", "SDL_AUDIODRIVER=dummy",
@@ -812,13 +817,21 @@ def build_mod_sources(tmod_dir: Path, mods: list[str], workdir: Path, sources: d
                "-v", f"{tmod_dir}:/tml:ro",
                "-v", f"{tc.path('sdk')}:/mono-nx:ro",
                "-w", "/tb/" + mod_root.relative_to(workdir).as_posix(),
-               BUILD_IMAGE,
-               "build", f"{name}.csproj", "-c", "Debug", f"-p:tMLSteamPath=/tml/",
-               "-p:TreatWarningsAsErrors=false", "-p:NoWarn=0619",
-               "-p:DebugType=none", "-p:DebugSymbols=false",
-               "-p:GenerateTargetFrameworkAttribute=false"]
+               BUILD_IMAGE]
+        # The ModLoader SDK writes its loader-version alias props (which decide the tModLoader
+        # PackageReference) during restore, but imports them at project evaluation: one cold
+        # `dotnet build` compiles with no tModLoader references at all. Restore first, then build.
+        restore = [*cmd, "restore", f"{name}.csproj"]
+        build = [*cmd, "build", f"{name}.csproj", "-c", "Debug", f"-p:tMLSteamPath=/tml/",
+                 "-p:TreatWarningsAsErrors=false", "-p:NoWarn=0619",
+                 "-p:DebugType=none", "-p:DebugSymbols=false",
+                 "-p:GenerateTargetFrameworkAttribute=false",
+                 # The ModLoader SDK compiles .hlsl with Wine/fxc, which the build image has no use
+                 # for; every catalog mod ships matching prebuilt .fxc next to its sources.
+                 "-p:TmlBuildUseShaderCompile=false"]
         try:
-            run(cmd, heavy=True)
+            run(restore, heavy=True)
+            run(build, heavy=True)
         except subprocess.CalledProcessError as exc:
             raise SystemExit(
                 f"failed to build {name} from source at {meta['commit']}. "
@@ -1362,7 +1375,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd")
     d = sub.add_parser("doctor"); d.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); d.set_defaults(func=doctor)
     t = sub.add_parser("toolchain"); t.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); t.add_argument("toolcmd", nargs="?", choices=["status", "verify", "pack"], default="status", help="pack: write the toolchain as the release asset --bundle installs"); t.add_argument("--from-source", action="store_true", help="build the toolchain from the pinned public sources in toolchain.lock.json (hours; see docs/BUILDING.md)"); t.add_argument("--bundle", nargs="?", const="", metavar="ARCHIVE", help="install the pinned prebuilt toolchain (downloaded, or ARCHIVE: a local copy of the release asset) and build the container image"); t.add_argument("--replace", action="store_true", help="with --from-source or --bundle, swap the new toolchain into <workdir>/toolchain, backing up the previous one"); t.add_argument("--out", type=Path, default=DEFAULT_OUT, help="pack: output folder (default: Output/)"); t.set_defaults(func=toolchain_command)
-    b = sub.add_parser("build", help="non-interactive build for scripts"); b.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); b.add_argument("--target", choices=["vanilla", "tmodloader"], required=True); b.add_argument("--game-dir", help="vanilla: a clean GOG Terraria 1.4.5.8 game folder; tmodloader: a tModLoader 2026.7.3.0 folder (default: downloaded from GitHub)"); b.add_argument("--mods", help="comma-separated tModLoader mods: curated ones, or the names of .tmod files in Mods/; 'none' for none"); b.add_argument("--terraria", help="tmodloader: a folder holding a Terraria 1.4.4.9 or 1.4.5.x install, whose Content/ the build uses (default: Terraria/ next to this script)"); b.add_argument("--out", help="output root (default: Output/ next to this script)"); b.add_argument("--profile", choices=["release", "debug", "profiler"], default="release"); b.add_argument("--debug-diagnostics", action="store_const", const="debug", dest="profile", help="alias for --profile debug"); b.set_defaults(func=build)
+    b = sub.add_parser("build", help="non-interactive build for scripts"); b.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); b.add_argument("--target", choices=["vanilla", "tmodloader"], required=True); b.add_argument("--game-dir", help="vanilla: a clean GOG Terraria 1.4.5.8 game folder; tmodloader: a tModLoader 2026.10.3.1 folder (default: downloaded from GitHub)"); b.add_argument("--mods", help="comma-separated tModLoader mods: curated ones, or the names of .tmod files in Mods/; 'none' for none"); b.add_argument("--terraria", help="tmodloader: a folder holding a Terraria 1.4.4.9 or 1.4.5.x install, whose Content/ the build uses (default: Terraria/ next to this script)"); b.add_argument("--out", help="output root (default: Output/ next to this script)"); b.add_argument("--profile", choices=["release", "debug", "profiler"], default="release"); b.add_argument("--debug-diagnostics", action="store_const", const="debug", dest="profile", help="alias for --profile debug"); b.set_defaults(func=build)
     c = sub.add_parser("compare"); c.add_argument("--out"); c.set_defaults(func=compare)
     args = p.parse_args(argv)
     if args.cmd is None:

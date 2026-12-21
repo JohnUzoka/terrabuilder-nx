@@ -26,8 +26,8 @@ import re
 import shutil
 from pathlib import Path
 
-# TMLContentManager.TryFixFileCasings (tModLoader v2026.07.3.0,
-# patches/tModLoader/Terraria/ModLoader/Engine/TMLContentManager.cs).
+# TMLContentManager.TryFixFileCasings (tModLoader v2026.10.3.1 and v2026.07.3.0 list it the
+# same; patches/tModLoader/Terraria/ModLoader/Engine/TMLContentManager.cs).
 PROBLEMATIC_ASSETS = (
     'Images/NPC_517.xnb',
     'Images/Gore_240.xnb',

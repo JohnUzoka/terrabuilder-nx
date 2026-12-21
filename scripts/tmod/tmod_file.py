@@ -1,7 +1,8 @@
-"""Read the pinned tModLoader 2026.7 .tmod format for AOT input binding.
+"""Read the pinned tModLoader 2026.10 .tmod format for AOT input binding.
 
 Format: tModLoader commit 666f69962d3bdffde54fc14025f02634965b4e7c,
-patches/tModLoader/Terraria/ModLoader/Core/TmodFile.cs (Save/Read/GetStream).
+patches/tModLoader/Terraria/ModLoader/Core/TmodFile.cs (Save/Read/GetStream); the 2026.10 release
+only adds the `libraryMod` Info flag tag.
 Derived packages are unsigned local copies; this never claims signature authenticity.
 """
 import hashlib
@@ -11,17 +12,17 @@ import zlib
 from pathlib import Path
 
 # The tModLoader release this port is built from (NxFix input, base mod set, AOT objects).
-PORT_LOADER_VERSION = '2026.7.3.0'
+PORT_LOADER_VERSION = '2026.10.3.1'
 
 
 def loader_version_problem(loader_version):
-    """Why tModLoader 2026.7.3.0 would skip a package built with `loader_version`, or None.
+    """Why this port's tModLoader would skip a package built with `loader_version`, or None.
 
     Mirrors ModOrganizer.SelectVersionToLoad: a package built for a newer tModLoader (by
     year.month) is skipped, and so is one from before tModLoader 1.4.4 (SocialBrowserModule
     .GetBrowserVersionNumber below 2023.3.85 is 1.4.3 or 1.4.4-Transitive). Older 1.4.4 packages
-    load; members they use that 2026.7.3.0 no longer has fail only when that code runs (the hook
-    scanner lists them as missing_members).
+    load; members they use that the port's loader no longer has fail only when that code runs
+    (the hook scanner lists them as missing_members).
     """
     version = tuple(int(part) for part in loader_version.split('.'))
     port = tuple(int(part) for part in PORT_LOADER_VERSION.split('.'))
@@ -120,25 +121,40 @@ def extract_tmod_member(path, member):
 
 def replace_tmod_member(path, member, data, output):
     """Write a new unsigned package, retaining every other member's stored bytes."""
+    replace_tmod_members(path, {member: data}, output)
+
+
+def replace_tmod_members(path, replacements, output, drop=()):
+    """Write a new unsigned package: new bytes for the named members, the dropped members gone,
+    every other member's stored bytes retained. `output` may be `path` (written via a sibling)."""
     path, output = Path(path), Path(output)
+    dropped = set(drop)
     with path.open('rb') as source:
         total = path.stat().st_size
         entries, data_start, info = _directory(source, total)
-        if member not in entries:
-            raise KeyError(member)
+        for member in list(replacements) + list(dropped):
+            if member not in entries:
+                raise KeyError(member)
         compressor = zlib.compressobj(wbits=-15)
-        compressed = compressor.compress(data) + compressor.flush()
-        replacement = compressed if len(compressed) < len(data) else data
+        encoded = {}
+        for name, data in replacements.items():
+            compressed = compressor.compress(data) + compressor.flush()
+            encoded[name] = compressed if len(compressed) < len(data) else data
+        kept = [name for name in entries if name not in dropped]
         directory = bytearray(_encoded_text(info['name']) + _encoded_text(info['version']))
-        directory.extend(struct.pack('<i', len(entries)))
+        directory.extend(struct.pack('<i', len(kept)))
         stored_total = 0
-        for name, (_, length, stored) in entries.items():
-            if name == member:
-                length, stored = len(data), len(replacement)
+        for name in kept:
+            _, length, stored = entries[name]
+            if name in encoded:
+                length, stored = len(replacements[name]), len(encoded[name])
             directory.extend(_encoded_text(name))
             directory.extend(struct.pack('<ii', length, stored))
             stored_total += stored
-        with output.open('xb') as target:
+        temporary = output.with_name(output.name + '.replacing') if output == path else output
+        if temporary.exists():
+            temporary.unlink()
+        with temporary.open('xb') as target:
             target.write(b'TMOD' + _encoded_text(info['loader_version']))
             hash_offset = target.tell()
             target.write(bytes(20 + 256))
@@ -151,8 +167,10 @@ def replace_tmod_member(path, member, data, output):
 
             emit(directory)
             for name, (offset, _, stored) in entries.items():
-                if name == member:
-                    emit(replacement)
+                if name in dropped:
+                    continue
+                if name in encoded:
+                    emit(encoded[name])
                 else:
                     source.seek(data_start + offset)
                     remaining = stored
@@ -162,24 +180,30 @@ def replace_tmod_member(path, member, data, output):
                         remaining -= len(chunk)
             target.seek(hash_offset)
             target.write(digest.digest())
+        if output == path:
+            temporary.replace(output)
     return output
+
+
+# BuildProperties.Info tags by payload kind (tML TmodFile.BuildProperties.ToBytes/Read).
+LIST_TAGS = {'dllReferences', 'modReferences', 'weakReferences', 'sortAfter', 'sortBefore'}
+STRING_TAGS = {'author', 'version', 'displayName', 'homepage', 'description',
+               'eacPath', 'buildVersion', 'modSource'}
+FLAG_TAGS = {'noCompile': ('noCompile', True), '!playableOnPreview': ('playableOnPreview', False),
+             'translationMod': ('translationMod', True), '!hideCode': ('hideCode', False),
+             '!hideResources': ('hideResources', False), 'includeSource': ('includeSource', True),
+             'libraryMod': ('libraryMod', True)}
 
 
 def read_tmod_info(path):
     """Read the pinned BuildProperties.Info tag stream, without executing mod code."""
     data, package = extract_tmod_member(path, 'Info')
     stream = BytesIO(data)
-    list_tags = {'dllReferences', 'modReferences', 'weakReferences', 'sortAfter', 'sortBefore'}
-    string_tags = {'author', 'version', 'displayName', 'homepage', 'description',
-                   'eacPath', 'buildVersion', 'modSource'}
-    flag_tags = {'noCompile': ('noCompile', True), '!playableOnPreview': ('playableOnPreview', False),
-                 'translationMod': ('translationMod', True), '!hideCode': ('hideCode', False),
-                 '!hideResources': ('hideResources', False), 'includeSource': ('includeSource', True)}
-    properties = {tag: [] for tag in list_tags}
+    properties = {tag: [] for tag in LIST_TAGS}
     properties.update(name=package['name'], version=package['version'],
                       loader_version=package['loader_version'], side=0,
                       noCompile=False, playableOnPreview=True, translationMod=False,
-                      hideCode=True, hideResources=True, includeSource=False)
+                      hideCode=True, hideResources=True, includeSource=False, libraryMod=False)
     seen = set()
     while True:
         tag = _text(stream, len(data))
@@ -190,23 +214,61 @@ def read_tmod_info(path):
         if tag in seen:
             raise ValueError('Duplicate .tmod Info tag: ' + tag)
         seen.add(tag)
-        if tag in list_tags:
+        if tag in LIST_TAGS:
             while True:
                 value = _text(stream, len(data))
                 if not value:
                     break
                 properties[tag].append(value)
-        elif tag in string_tags:
+        elif tag in STRING_TAGS:
             properties[tag] = _text(stream, len(data))
         elif tag == 'side':
             properties[tag] = _take(stream, 1, len(data))[0]
             if properties[tag] not in range(4):
                 raise ValueError('Unknown .tmod ModSide')
-        elif tag in flag_tags:
-            key, value = flag_tags[tag]
+        elif tag in FLAG_TAGS:
+            key, value = FLAG_TAGS[tag]
             properties[key] = value
         else:
             raise ValueError('Unsupported .tmod Info tag: ' + tag)
     if properties['version'] != package['version']:
         raise ValueError('.tmod Info version differs from container version')
     return properties
+
+
+def strip_tmod_info_value(data, tag, value):
+    """Rewrite an Info tag stream without `value` from the list tag `tag`, keeping the rest as is."""
+    if tag not in LIST_TAGS:
+        raise ValueError('Not a .tmod Info list tag: ' + tag)
+    stream = BytesIO(data)
+    out = bytearray()
+    stripped = False
+    while True:
+        name = _text(stream, len(data))
+        if not name:
+            if stream.tell() != len(data):
+                raise ValueError('Trailing data in .tmod Info')
+            break
+        if name in LIST_TAGS:
+            out.extend(_encoded_text(name))
+            while True:
+                item = _text(stream, len(data))
+                if not item:
+                    break
+                if name == tag and item == value:
+                    stripped = True
+                    continue
+                out.extend(_encoded_text(item))
+            out.extend(_encoded_text(''))
+        elif name in STRING_TAGS:
+            out.extend(_encoded_text(name) + _encoded_text(_text(stream, len(data))))
+        elif name == 'side':
+            out.extend(_encoded_text(name) + _take(stream, 1, len(data)))
+        elif name in FLAG_TAGS:
+            out.extend(_encoded_text(name))
+        else:
+            raise ValueError('Unsupported .tmod Info tag: ' + name)
+    out.extend(_encoded_text(''))
+    if not stripped:
+        raise ValueError(f'No {tag} value {value} in .tmod Info')
+    return bytes(out)

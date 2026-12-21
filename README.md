@@ -57,7 +57,7 @@ script:
 | Folder | Put in it |
 | --- | --- |
 | `Terraria/` | Your Terraria. Vanilla builds need GOG Terraria 1.4.5.8 for Linux (its `game` folder or the whole GOG install); Steam's Windows build of Terraria (XNA) cannot be used for them. tModLoader builds use only its `Content/` folder: Terraria 1.4.4.9 or 1.4.5.x, from GOG or a copy of Steam's `Terraria` folder. |
-| `tModLoader/` | Optional: tModLoader 2026.7.3.0. Otherwise the build downloads that release from GitHub and checks its SHA-256. Other releases, such as Steam's current 2026.8.3.0, are not used. |
+| `tModLoader/` | Optional: tModLoader 2026.10.3.1. Otherwise the build downloads that release from GitHub and checks its SHA-256. Other releases, including whatever Steam currently ships, are not used. |
 | `Mods/` | `.tmod` files to build in: Steam Workshop downloads or your own builds. Copied or linked Workshop folders work; the newest usable package of each mod is picked. |
 | `Output/` | Finished builds and build logs. |
 
@@ -88,13 +88,13 @@ and `-profiler` with matching NRO names.
 **`.tmod` files.** Each package in `Mods/` is checked before it can be selected:
 
 - It must be built for tModLoader 1.4.4 (2023.3.85 or later) and for no newer
-  release than this port's 2026.7, the rule tModLoader itself applies when it
+  release than this port's 2026.10, the rule tModLoader itself applies when it
   loads mods.
 - The hook scanner must be able to convert every hook the mod registers: the
   Switch has no JIT, so hooks are compiled in ahead of time. Calamity 2.2.4, for
   example, is refused: 3 of its hook registrations cannot be resolved without
   running the mod.
-- Members it uses that tModLoader 2026.7.3.0 no longer has are listed; code that
+- Members it uses that the pinned tModLoader no longer has are listed; code that
   uses them fails only when it runs.
 
 Packages are used as they are and only copied into your own build's SD payload.
@@ -211,7 +211,7 @@ and concurrent vanilla builds in one workdir wait for each other. Each stage rer
 only when its recorded inputs (game files, repo sources, toolchain component
 digests, container image IDs) change.
 
-tModLoader builds are experimental. They use tModLoader 2026.7.3.0: a
+tModLoader builds are experimental. They use tModLoader 2026.10.3.1: a
 `tModLoader/` folder (or `build --game-dir`) with exactly that release, else the
 GitHub release zip, pinned by SHA-256 and unpacked under `<workdir>/tmodloader`.
 The game content is the `Content/` folder of your Terraria 1.4.4.9 or 1.4.5.x in
@@ -230,14 +230,18 @@ mod load with `Failed to load AOT module '<Mod>' ... doesn't match assembly`. Do
 not update these mods from the in-game Mod Browser.
 
 The curated mod catalog lives in `terrabuilder_pkg/curated_tmod_mods.json`: mods
-pinned to upstream commits and built from source on your machine. Luminance,
-Fargo's Mutant, StructureHelper and Fargo's Souls are tested on hardware. Recipe
+pinned to upstream commits and built from source on your machine.
+The 1.7.3.7-era Fargo set (Fargo's Mutant, StructureHelper, Fargo's Souls) was
+tested on hardware; the 2.0 set (with Best of Both Worlds, Fargo's Music and
+Daybreak) has not been yet. Recipe
 Browser, Boss Checklist, Where's My Items, Cheat Sheet, HERO's Mod, Magic Storage
 (with SerousCommonLib) and AlchemistNPC Lite are experimental options. Each entry
 records its license; several publish source without a license, and Recipe
-Browser's author states it is not open source. Fargo's Music is not offered: its
-repository has no license for its code or recordings, and the pinned Fargo's
-Souls asks for a track (`Assets/Music/LieflightNoCum`) that its source lacks.
+Browser's author states it is not open source. Fargo's Music is part of the 2.0
+set because Fargo's Souls requires it; its repository publishes no license for
+its code or recordings. The 1.7.3.7-era build had to leave out one track
+(`Assets/Music/LieflightNoCum`) missing from that era's source; 2.0's sources
+carry their assets.
 When a text box takes input (a mod search box, chat, a sign), the Switch keyboard
 opens; the entered text is typed into the box when it closes. The filter boxes
 that tModLoader's mod list, mod browser and achievements screens keep active do
@@ -253,9 +257,9 @@ automatically, in the guided build and when `--mods` names a dependent mod. The
 CLI redistributes no Steam Workshop packages or mod binaries: `.tmod` files from
 `Mods/` go only into the user's own build. The CLI builds host-only Linux FNA3D
 26.07, reuses the tML Linux SDL2/FAudio libraries for desktop `ModCompile`, and
-caches .NET 8 under
-`~/.cache/terrabuilder`; those host libraries are not copied into the Switch
-payload. Luminance, StructureHelper, Magic Storage, SerousCommonLib and
+caches the .NET 10 SDK under
+`~/.cache/terrabuilder/dotnet10`; those host libraries are not copied into the
+Switch payload. Luminance, StructureHelper, Magic Storage, SerousCommonLib and
 AlchemistNPC Lite use recorded compatibility patches for tML 1.4.4.9/Linux
 source builds and the AOT runtime. tModLoader builds LLVM-AOT compile
 `tModLoader.dll`, FNA, and every mod assembly; the `tModLoader.dll`
@@ -300,20 +304,21 @@ in Ryujinx and kept running there. Every hardware run so far used GOG 1.4.4.9
 content and the cache's NxCrypto build, so 1.4.5.8 content and NxCrypto built
 from this repository still need a hardware check.
 
-Fargo's Souls 2.0 is announced for 2026 and not yet released: the Workshop's
-latest is 1.7.3.9, and public `master` is still the pinned 1.7.3.7 (`dev` is not
-2.0). On release, pin its source commit and versioned dependencies, including
-Best of Both Worlds, which 2.0 makes a dependency and which publishes no license.
-Moving the port to another tModLoader release means regenerating its inputs:
-packages built for a release newer than 2026.7 are refused (older 1.4.4
-packages load). For tModLoader 2026.8.3.0, Steam's current release, the console
-patchers (`scripts/tmod/patchers`) and all NxFix patches apply unchanged and its
-public API only adds members, so that update is new version pins (`TMOD_RELEASE`
-and the shared-audio FNA hash in `terrabuilder_pkg/cli.py`, `PORT_LOADER_VERSION`
-in `scripts/tmod/tmod_file.py`; the patch and base stages then rebuild from the
-new release), then hardware checks. The recorded Luminance and
-StructureHelper patches and `mod_tuning`'s banner patch are pinned to current
-versions and may need rebasing.
+The catalog's Fargo set is 2.0 "Returnal" (the `2.0` branches): Fargo's Souls
+plus its required dependencies Mutant Mod 3.4.0.1, Best of Both Worlds
+(`FargoSeeds`) 1.0.2, Fargo's Music Mod, and Daybreak, none of which publish a
+license. 2.0 pulled in that many mods and needs C# 14 and tModLoader 2026.10,
+which is why the port moved from 2026.7.3.0: packages built for a newer release
+than the port's are refused by tModLoader itself (older 1.4.4 packages load).
+Both 2.0 packages bundle their own build of StructureHelper.dll; staging keeps
+Fargo's Souls' copy and rewrites the other package so one shared image loads
+(`prepare_modset.py`). The mod source build uses the .NET 10 SDK.
+Moving to another tModLoader release again means new version pins
+(`TMOD_RELEASE` and the shared-audio FNA hash in `terrabuilder_pkg/cli.py`,
+`PORT_LOADER_VERSION` in `scripts/tmod/tmod_file.py`); the 2026.10 release still
+applies every console patcher and NxFix patch unchanged. The recorded Luminance
+and StructureHelper patches (older pinned mods only) and `mod_tuning`'s banner
+patch (1.7.3.x only; skipped when the type is absent) may need rebasing.
 
 Vanilla builds need only the toolchain and the build image, which a new machine
 gets through `toolchain --bundle` (or the guided build's set-up). tModLoader

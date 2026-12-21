@@ -1,6 +1,6 @@
 """Build the base tModLoader assemblies of a Switch build from the user's tModLoader release.
 
-Inputs: the unzipped pinned release (tModLoader 2026.7.3.0), the host .NET SDK and Mono.Cecil.
+Inputs: the unzipped pinned release (tModLoader 2026.10.3.1), the host .NET SDK and Mono.Cecil.
 Outputs, in `out`:
   tModLoader.dll     release tModLoader.dll -> console patchers (scripts/tmod/patchers, in
                      CONSOLE_PATCHERS order) -> NxFix (scripts/tmod/nxfix)

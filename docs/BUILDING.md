@@ -155,11 +155,11 @@ The CLI also builds the Nintendo Switch tModLoader port:
 ./terrabuilder build --target tmodloader --mods ThoriumMod --terraria ~/Steam-copy/Terraria
 ```
 
-It uses tModLoader 2026.7.3.0, the release the patch chain and NxFix were made for.
+It uses tModLoader 2026.10.3.1, the release the patch chain and NxFix are made for.
 `--game-dir` may name a tModLoader folder with exactly that `tModLoader.dll`
-(SHA-256 `d530e508...`); without it, the CLI downloads the GitHub release zip
-(SHA-256 `6f51610f...`, 941 files) into `<workdir>/downloads` and unpacks it under
-`<workdir>/tmodloader/2026.7.3.0`. `--mods` takes curated mods and the names of
+(SHA-256 `a77d5c15...`); without it, the CLI downloads the GitHub release zip
+(SHA-256 `dea9c28d...`, 909 files) into `<workdir>/downloads` and unpacks it under
+`<workdir>/tmodloader/2026.10.3.1`. `--mods` takes curated mods and the names of
 `.tmod` packages in `Mods/` (a curated name is built from source); the guided build
 also adds mods built from a GitHub commit (`Mods/git-mods.json`).
 
@@ -228,7 +228,7 @@ and version string but have different code, so they abort at mod load with
 verifier checks the staged inputs, not the SD card.
 
 A `.tmod` from `Mods/` is used as it is. The guided build checks it first: its
-loader version must be a tModLoader 1.4.4 release no newer than 2026.7
+loader version must be a tModLoader 1.4.4 release no newer than 2026.10
 (`loader_version_problem` in `scripts/tmod/tmod_file.py`, which `prepare_modset.py`
 and `build_tmod_modset_nro.py` apply too), and `hook_scan` must report no
 unsupported hook registration for it. Besides registrations it cannot resolve,
@@ -251,19 +251,26 @@ tModLoader release builds use the same quiet launcher defaults and OpenAL-free
 link behavior as vanilla. Debug/profiler profiles opt back into the timing wraps
 and launcher diagnostics.
 
-Curated mod metadata is in `terrabuilder_pkg/curated_tmod_mods.json`. The list is
-restricted to open-source tested mods pinned to upstream commits:
+Curated mod metadata is in `terrabuilder_pkg/curated_tmod_mods.json`. Entries are
+pinned to upstream commits; licenses range from MIT to source-available
+(the Fargo 2.0 set publishes no license text):
 
 | Mod | Version | Upstream | License | Dependencies |
 | --- | --- | --- | --- | --- |
 | Luminance | 1.0.3 | `DominicKarma/Luminance` tag `v1.0.3` (`1c187584...`) | MIT | |
-| Fargo's Mutant Mod | 3.3.6.7 | `Fargowilta/Fargowiltas` commit `0153d4aa...` | MIT | |
 | StructureHelper | 3.1.1 | `ScalarVector1/StructureHelper` tag `3.1.1` (`f224c11e...`) | MIT | |
-| Fargo's Souls Mod | 1.7.3.7 | `Fargowilta/FargowiltasSouls` commit `226fadea...` | MIT | Fargo's Mutant, Luminance, StructureHelper |
+| Fargo's Mutant Mod | 3.4.0.1 | `Fargo-Team/FargosMutantMod` commit `790bc4ee...` | source-available | |
+| Fargo's Best of Both Worlds | 1.0.2 | `Fargo-Team/BestOfBothWorlds` branch `2.0` (`f48c305a...`) | source-available | |
+| Fargo's Music Mod | 0.1.7.4 | `Fargo-Team/FargowiltasMusic` commit `93ce012c...` | source-available | |
+| Daybreak | 2.4.1 | `gold-meridian/daybreak-mod` commit `c593b929...` | source-available | |
+| Fargo's Souls Mod | 2.0 | `Fargo-Team/FargosSoulsMod` branch `2.0` (`1e2cec91...`) | source-available | Fargo's Mutant, Best of Both Worlds, Fargo's Music, Daybreak |
 
 The source-build path clones each selected repo at its pinned commit and invokes
-tML's `tModLoader.targets` in a container. For the host-only desktop ModCompile
-step, the CLI caches .NET 8 under `~/.cache/terrabuilder/dotnet8`, builds
+the pinned `Tomat.Terraria.ModLoader.Sdk` (2.1.3) in a container with the .NET 10
+SDK (the 2.0 set and Daybreak are written in C# 14). The SDK's Wine/fxc shader
+compile step is switched off; every pinned repo ships prebuilt `.fxc` assets.
+For the host-only desktop ModCompile
+step, the CLI caches .NET 10 under `~/.cache/terrabuilder/dotnet10`, builds
 FNA3D 26.07 from source under `~/.cache/terrabuilder/native-host/`, and exposes
 that FNA3D plus tML's Linux SDL2/FAudio libraries through `LD_LIBRARY_PATH`.
 These host native libraries are build-time inputs only and are never copied into
@@ -278,11 +285,14 @@ Its AOT object is verified against the staged assembly MVID. FNA's shared-audio
 patch is required: an earlier candidate used stock FNA and crashed when the
 XACT audio engine attempted to open a second SDL device.
 
-Hardware status of the current Fargo's Souls build: the mods load, the main menu
-and a world are reachable, and audio works. Known issues: in-world performance
-is very slow (an earlier build measured roughly 15-19 fps); the Plus+Minus
-FPS toggle did not work on an earlier build and has not been re-tested;
-multiplayer and extended play are untested.
+Hardware status: the 1.7.3.7-era Fargo set (loader 2026.7.3.0) loaded, reached
+the main menu and a world, and had working audio; in-world performance was slow
+(an early build measured roughly 15-19 fps, later runs 43-55 fps median). The
+2.0 set on loader 2026.10.3.1 has not been run on hardware yet: after the first
+build, re-verify shared-audio output first (the release FNA.dll changed), then
+mod load without JIT, then in-world FPS against the 43-55 fps baseline. The
+Plus+Minus FPS toggle did not work on an earlier build and has not been
+re-tested; multiplayer and extended play are untested.
 
 ## 1. Sources
 

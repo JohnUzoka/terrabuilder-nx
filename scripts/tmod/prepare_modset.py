@@ -15,7 +15,8 @@ import shutil
 import subprocess
 
 from base_dlls import build_tool, dotnet_env, tool_digest
-from tmod_file import extract_tmod_member, loader_version_problem, read_tmod_info, replace_tmod_member
+from tmod_file import (extract_tmod_member, loader_version_problem, read_tmod_info, replace_tmod_member,
+                       replace_tmod_members, strip_tmod_info_value)
 
 DETOUR = 'Libraries/monomod.runtimedetour/25.3.2/lib/net8.0/MonoMod.RuntimeDetour.dll'
 
@@ -84,9 +85,35 @@ def main():
     extracted = out / 'mod-inputs'
     logs = out / 'logs'
     for directory in (inputs, extracted, logs):
-        directory.mkdir(parents=True, exist_ok=False)
+        directory.mkdir(parents=True)
     modules = {}
     libraries = []
+    # Two packages of one set must not ship two images of one assembly identity (Mono AOT keys on
+    # it). Fargo's Souls 2.0 and FargoSeeds (Best of Both Worlds) each bundle their own build of
+    # StructureHelper.dll; both mods only call its Generator/Models API (structure data is an
+    # embedded resource of the owning package, found through the Mod argument), so one shared copy
+    # serves both. The primary mod's copy wins, then alphabetical order; the others are rewritten
+    # so tModLoader loads that one: their Info dllReferences lose the name and their
+    # lib/<name>.dll member is dropped.
+    bundled = {}
+    ordered = [args.primary] + sorted(name for name in packages if name != args.primary)
+    for name in ordered:
+        package = packages[name]
+        for library in list(package['info']['dllReferences']):
+            if Path(library).name != library or not library.replace('.', '_').isidentifier():
+                raise ValueError(f'Invalid bundled library name: {library}')
+            if library in bundled:
+                info_data, _ = extract_tmod_member(package['source'], 'Info')
+                new_info = strip_tmod_info_value(info_data, 'dllReferences', library)
+                replace_tmod_members(package['source'], {'Info': new_info}, package['source'],
+                                     drop=['lib/' + library + '.dll'])
+                package['source_sha256'] = sha(package['source'])
+                package['info'] = read_tmod_info(package['source'])
+                if library in package['info']['dllReferences']:
+                    raise ValueError(f'Deduping {library} out of {name} left the reference in place')
+                print(f'SHARED {library}: {name} loads the copy bundled by {bundled[library]}', flush=True)
+            else:
+                bundled[library] = name
     for name, package in packages.items():
         staged = inputs / (name + '.tmod')
         shutil.copy2(package['source'], staged)
@@ -131,7 +158,14 @@ def main():
         run([dotnet, tools['scan'], hooks, game,
              *[entry['path'] for entry in modules.values()], '-o', inventory_path], label)
         inventory = json.loads(inventory_path.read_text())
-        if inventory['unsupported']:
+        # CONDITIONAL_CROSS_MOD sites target mods this set does not ship and are guarded, so they
+        # never register at runtime; the scanner keeps them out of the lowering dictionaries.
+        conditional = [u for u in inventory['unsupported'] if u['reason_code'] == 'CONDITIONAL_CROSS_MOD']
+        blocking = [u for u in inventory['unsupported'] if u['reason_code'] != 'CONDITIONAL_CROSS_MOD']
+        if conditional:
+            print(f"INFO: {len(conditional)} guarded cross-mod hook sites in "
+                  + ', '.join(sorted({u['mod'] for u in conditional})) + ' (targeted mods not in this set)')
+        if blocking:
             raise ValueError(f'Unsupported hooks: see {inventory_path}')
         for mod in inventory['mods']:
             entry = modules.get(Path(mod['dll']).name)

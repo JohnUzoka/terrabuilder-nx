@@ -17,13 +17,17 @@ builds. It:
 
 ## Build facts
 
-- Installed loader: tModLoader `v2026.07.3.0` (tag commit `666f6996`) with the
-  user's Terraria 1.4.4.9 or 1.4.5.x content (validated builds used GOG
+- Installed loader: tModLoader `v2026.10.3.1` (tag commit `34c42cdbe34c`) with
+  the user's Terraria 1.4.4.9 or 1.4.5.x content (validated builds used GOG
   1.4.4.9). `prepare_modset.py` rejects mod packages built for
-  any other loader version. The local source checkout
+  any newer loader version. The local source checkout
   (`/home/john_uzoka/tModLoader-src`, MIT) tracks the newer `1.4.4` branch,
   which does not contain that tag. The tag has been fetched, so read installed
-  source with `git show v2026.07.3.0:<path>`.
+  source with `git show v2026.10.3.1:<path>`. The 2026.7-era hardware
+  measurements below were taken on the previous loader; after the bump to
+  2026.10 (needed for the Fargo 2.0 set) the shared-audio FNA hash changed
+  (the release FNA.dll itself differs), so audio needs re-verification on
+  hardware before the performance numbers are trusted again.
 - tModLoader builds compile their launcher from
   `scripts/tmod/launcher/main_tmod.c`, not `native/interpreter/source/main.c`,
   and link with `scripts/tmod/launcher/link-arguments.txt`.
@@ -43,7 +47,7 @@ builds. It:
   ```sh
   python3 -c 'from pathlib import Path; from scripts.tmod.base_dlls import build_base_dlls
   W = Path.home() / ".cache/terrabuilder"
-  print(build_base_dlls(W / "tmodloader/2026.7.3.0", Path("/tmp/dlls"), dotnet=W / "toolchain/dotnet/dotnet",
+  print(build_base_dlls(W / "tmodloader/2026.10.3.1", Path("/tmp/dlls"), dotnet=W / "toolchain/dotnet/dotnet",
                         cecil=W / "toolchain/cecil/Mono.Cecil.dll", tools=W / "tools"))'
   ```
 
