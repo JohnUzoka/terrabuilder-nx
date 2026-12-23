@@ -14,7 +14,9 @@
     ]
   },
   "native": {
-    "libnx_heap_permille": 625,
+    "libnx_heap_permille": 590,
+    "gc_stats": true,
+    "frame_stats": true,
     "nv_transfermem_mb": 64,
     "repo_nx_input": true,
     "real_audio": true
