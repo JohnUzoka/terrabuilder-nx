@@ -24,7 +24,10 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SHARED_AUDIO_FNA_SHA256 = "a24a7545293b5b2d351544ab4a7fa3f5f739e00df02714b3c5a3c352b0767678"
+# Shared-audio FNA for the tModLoader 2026.10.3.1 release chain (its release FNA.dll differs from
+# 2026.7.3.0's, whose value was a24a7545...). Re-recorded on tb-fargo2; matches cli.py's
+# TMOD_SHARED_AUDIO_FNA_SHA256. Hardware audio re-verified on the Fargo 2.0 build 2026-12-22.
+SHARED_AUDIO_FNA_SHA256 = "c9463a60e7bee93a823b5a1ed4997725b8c08618edc0539e98df74cc635d9a0c"
 
 # name: (source directory, project file, entry assembly)
 TOOLS = {
