@@ -62,7 +62,6 @@ void *getsym_FNAudio(const char *name)
 	SYM_RESOLVE(FACT_INTERNAL_OnStreamEnd);
 	SYM_RESOLVE(FACT_INTERNAL_ParseAudioEngine);
 	SYM_RESOLVE(FACT_INTERNAL_ParseSoundBank);
-	SYM_RESOLVE(FACT_INTERNAL_ParseTrackEvents);
 	SYM_RESOLVE(FACT_INTERNAL_ParseWaveBank);
 	SYM_RESOLVE(FACT_INTERNAL_SendCueNotification);
 	SYM_RESOLVE(FACTSoundBank_Destroy);
