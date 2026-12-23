@@ -42,7 +42,9 @@ partial class Program
             if (mechanism == "Detour" || mechanism == "NativeDetour")
                 throw new NotSupportedException($"{mechanism} (method-to-method or native) cannot be lowered offline: {target.GetProperty("full_name").GetString()}");
             string fullName = target.GetProperty("full_name").GetString();
-            var typeDef = tml.GetType(target.GetProperty("type").GetString())
+            // The inventory writes nested types as Outer+Inner; Cecil names them Outer/Inner.
+            string typeName = target.GetProperty("type").GetString();
+            var typeDef = tml.GetType(typeName) ?? tml.GetType(typeName.Replace('+', '/'))
                 ?? throw new InvalidOperationException($"Runtime detour target type not found in tModLoader: {fullName}");
             var method = typeDef.Methods.SingleOrDefault(m => m.FullName == fullName)
                 ?? throw new InvalidOperationException($"Runtime detour target not found in tModLoader: {fullName}");
@@ -65,11 +67,21 @@ partial class Program
         return byTarget.Values.ToList();
     }
 
+    // Compiler-generated declaring types (Terraria.WorldGen/<>c and friends behind the vanilla
+    // gen passes) are unnameable in mod source, so a mod's detour/orig delegates declare the
+    // receiver as System.Object. Synthesized holders match that shape.
+    static bool IsCompilerGenerated(TypeReference type) =>
+        type.Name.StartsWith("<>") || type.Name.Contains("<>c");
+
+    static TypeReference SelfType(ModuleDefinition module, MethodDefinition target) =>
+        !target.IsStatic && IsCompilerGenerated(target.DeclaringType)
+            ? module.TypeSystem.Object : target.DeclaringType;
+
     static List<TypeReference> OrigSignature(MethodDefinition target)
     {
         var types = new List<TypeReference>();
         if (!target.IsStatic)
-            types.Add(target.DeclaringType);
+            types.Add(SelfType(target.Module, target));
         types.AddRange(target.Parameters.Select(p => p.ParameterType));
         return types;
     }
@@ -119,11 +131,12 @@ partial class Program
         }
         if (holder.NestedTypes.All(t => t.Name != "orig_" + eventName))
         {
+            var self = target.IsStatic ? null : SelfType(hooks, target);
             var orig = MakeDelegate(hooks, "orig_" + eventName, hooks.ImportReference(target.ReturnType),
-                target.IsStatic ? null : target.DeclaringType, target.Parameters);
+                self, target.Parameters);
             holder.NestedTypes.Add(orig);
             var hook = MakeDelegate(hooks, "hook_" + eventName, hooks.ImportReference(target.ReturnType),
-                target.IsStatic ? null : target.DeclaringType, target.Parameters, orig);
+                self, target.Parameters, orig);
             holder.NestedTypes.Add(hook);
             foreach (string accessor in new[] { "add_", "remove_" })
             {
@@ -682,9 +695,17 @@ partial class Program
         var origRef = module.ImportReference(origDef);
         var hookRef = module.ImportReference(hookDef);
         var modOrigRef = module.ImportReference(detour.Parameters[0].ParameterType);
+        // A BCL Func/Action orig parameter references a closed GenericInstanceType, but Resolve()
+        // gave the OPEN definition above. Constructing the delegate must go through the closed
+        // instantiation's .ctor: an open-definition newobj loads and throws "containing type is
+        // not fully instantiated" when the pair is built (Daybreak Func<Mod,ILoadable,bool> sites).
+        var origCtorDef = modOrig.Methods.Single(m => m.IsConstructor);
+        var modOrigCtorRef = new MethodReference(".ctor", module.TypeSystem.Void, modOrigRef) { HasThis = true };
+        foreach (var p in origCtorDef.Parameters)
+            modOrigCtorRef.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, p.ParameterType));
+        var modOrigCtor = module.ImportReference(modOrigCtorRef);
         var origInvoke = module.ImportReference(origInvokeDef);
         var hookCtor = module.ImportReference(hookDef.Methods.Single(m => m.IsConstructor));
-        var modOrigCtor = module.ImportReference(modOrig.Methods.Single(m => m.IsConstructor));
         var add = module.ImportReference(holder.Methods.Single(m => m.Name == "add_" + spec.EventName));
         var remove = module.ImportReference(holder.Methods.Single(m => m.Name == "remove_" + spec.EventName));
         var objectCtor = module.ImportReference(typeof(object).GetConstructor(Type.EmptyTypes));

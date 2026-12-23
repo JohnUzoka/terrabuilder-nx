@@ -26,12 +26,43 @@ public class ModScanner
     // (ModLoader.TryGetMod / HasMod / ModLoader.GetMod "!= null").
     private readonly Dictionary<TypeDefinition, bool> _extendsFromModCache = new();
 
+    // WorldGen.AddGenPasses pass-name -> generated pass method, for the WorldGen.ModifyPass /
+    // WorldGen.DetourPass registration wrappers (see GenPassResolver).
+    private readonly GenPassResolver _genPasses;
+
     public ModScanner(TargetResolver resolver, string hooksPath, string tmlPath, List<string> modPaths)
     {
         _resolver = resolver;
         _hooksPath = hooksPath;
         _tmlPath = tmlPath;
         _modPaths = modPaths;
+        using (var tml = AssemblyDefinition.ReadAssembly(tmlPath))
+            _genPasses = new GenPassResolver(tml);
+    }
+
+    // Walk the PassLegacy argument chain back to the ldstr that named the vanilla pass:
+    // ldstr "Name"; callvirt get_Item; isinst/castclass PassLegacy. Any producer chain that
+    // doesn't end in a string constant is dynamic (a custom pass) and stays unresolved.
+    internal static string? WalkBackToPassName(Instruction? producer)
+    {
+        var seen = new HashSet<Instruction>();
+        while (producer != null && seen.Add(producer))
+        {
+            if (producer.OpCode == OpCodes.Ldstr && producer.Operand is string s)
+                return s;
+            if (producer.OpCode == OpCodes.Callvirt && producer.Operand is MethodReference mr &&
+                mr.Name == "get_Item")
+            {
+                // Dictionary indexer: the key (string) is pushed before the dictionary instance.
+                var keyProducer = producer.Previous;
+                while (keyProducer != null && keyProducer.OpCode != OpCodes.Ldstr)
+                    keyProducer = keyProducer.Previous;
+                if (keyProducer?.Operand is string key) return key;
+                return null;
+            }
+            producer = producer.Previous;
+        }
+        return null;
     }
 
     public HookInventory Scan()
@@ -580,7 +611,8 @@ public class ModScanner
                                 Mod = modName,
                                 Caller = method.FullName,
                                 IlOffset = inst.Offset,
-                                Op = op
+                                Op = op,
+                                Manipulator = manip
                             });
                     }
 
@@ -642,19 +674,26 @@ public class ModScanner
                         var manipMethod = MethodBaseResolver.ResolveDelegateMethod(method, arg1, heights);
                         bool usesEmitDelegate = MethodBaseResolver.UsesEmitDelegate(manipMethod?.Resolve());
 
-                        string key = $"MonoModHooks.Modify_{target?.FullName ?? inst.Offset.ToString()}";
-                        var entry = new ILHookEntry
+                        // A method can be IL-hooked by several mods; each registration is a stacked
+                        // edit in scan (dependency-first) order, not a key collision to discard.
+                        string key = $"MonoModHooks.Modify_{target?.FullName ?? method.FullName + "_" + inst.Offset}";
+                        if (!ilHooksDict.TryGetValue(key, out var entry))
                         {
-                            Mechanism = "MonoModHooks.Modify",
-                            Target = target,
-                            Manipulator = manipMethod?.FullName,
-                            UsesEmitDelegate = usesEmitDelegate,
-                            Registrations = new List<HookRegistration>
+                            entry = new ILHookEntry
                             {
-                                new HookRegistration { Mod = modName, Caller = method.FullName, IlOffset = inst.Offset, Op = "add" }
-                            }
-                        };
-                        ilHooksDict[key] = entry;
+                                Mechanism = "MonoModHooks.Modify",
+                                Target = target,
+                                Manipulator = manipMethod?.FullName,
+                                UsesEmitDelegate = usesEmitDelegate,
+                                Registrations = new List<HookRegistration>()
+                            };
+                            ilHooksDict[key] = entry;
+                        }
+                        entry.Registrations.Add(new HookRegistration
+                        {
+                            Mod = modName, Caller = method.FullName, IlOffset = inst.Offset, Op = "add",
+                            Manipulator = manipMethod?.FullName
+                        });
 
                         if (target == null)
                         {
@@ -666,6 +705,90 @@ public class ModScanner
                                 ReasonCode = "UNRESOLVED_TARGET",
                                 Detail = $"Unresolved MethodBase argument in MonoModHooks.Modify"
                             });
+                        }
+                    }
+
+                    // F/G. Terraria gen-pass wrappers: WorldGen.ModifyPass / WorldGen.DetourPass.
+                    // The hook target is the pass's method, not a MethodBase at the call site: the
+                    // PassLegacy argument comes from WorldGen.VanillaGenPasses["Name"], so the pass
+                    // name (the ldstr feeding it) selects the target through the AddGenPasses map.
+                    else if (decl == "Terraria.WorldGen" && (mr.Name == "ModifyPass" || mr.Name == "DetourPass"))
+                    {
+                        bool modify = mr.Name == "ModifyPass";
+                        var arg0 = MethodBaseResolver.FindArgumentProducer(method, inst, 0, 2, heights);
+                        string passName = WalkBackToPassName(arg0);
+                        MethodDefinition passMethod = passName != null && _genPasses != null
+                            && _genPasses.TryResolve(passName, out var pm) ? pm : null;
+                        HookTarget? target = passMethod != null ? _resolver.CreateTargetFromMethodDefinition(passMethod) : null;
+
+                        string mech = $"WorldGen.{mr.Name}" + (passName != null ? $"({passName})" : "");
+
+                        if (modify)
+                        {
+                            var arg1 = MethodBaseResolver.FindArgumentProducer(method, inst, 1, 2, heights);
+                            var manipMethod = MethodBaseResolver.ResolveDelegateMethod(method, arg1, heights);
+                            bool usesEmitDelegate = MethodBaseResolver.UsesEmitDelegate(manipMethod?.Resolve());
+
+                            string key = $"WorldGen.ModifyPass_{target?.FullName ?? method.FullName + "_" + inst.Offset}";
+                            if (!ilHooksDict.TryGetValue(key, out var entry))
+                            {
+                                entry = new ILHookEntry
+                                {
+                                    Mechanism = mech,
+                                    Target = target,
+                                    Manipulator = manipMethod?.FullName,
+                                    UsesEmitDelegate = usesEmitDelegate,
+                                    Registrations = new List<HookRegistration>()
+                                };
+                                ilHooksDict[key] = entry;
+                            }
+                            entry.Registrations.Add(new HookRegistration
+                            {
+                                Mod = modName, Caller = method.FullName, IlOffset = inst.Offset, Op = "add",
+                                Manipulator = manipMethod?.FullName
+                            });
+
+                            if (target == null)
+                                unsupported.Add(new UnsupportedEntry
+                                {
+                                    Mod = modName, Caller = method.FullName, IlOffset = inst.Offset,
+                                    ReasonCode = "UNRESOLVED_TARGET",
+                                    Detail = $"WorldGen.ModifyPass: pass {(passName ?? "<dynamic>")} does not name a mapped vanilla gen pass"
+                                });
+                            else if (manipMethod == null)
+                                unsupported.Add(new UnsupportedEntry
+                                {
+                                    Mod = modName, Caller = method.FullName, IlOffset = inst.Offset,
+                                    ReasonCode = "UNRESOLVED_MANIPULATOR",
+                                    Detail = $"WorldGen.ModifyPass on pass {passName}: manipulator delegate does not bind one method"
+                                });
+                        }
+                        else
+                        {
+                            var arg1 = MethodBaseResolver.FindArgumentProducer(method, inst, 1, 2, heights);
+                            var detourMethod = MethodBaseResolver.ResolveDelegateMethod(method, arg1, heights);
+
+                            string key = $"WorldGen.DetourPass_{target?.FullName ?? method.FullName + "_" + inst.Offset}";
+                            var entry = new RuntimeDetourEntry
+                            {
+                                Mechanism = mech,
+                                Target = target,
+                                TargetResolution = target != null ? "genpass" : "unresolved",
+                                Registrations = new List<HookRegistration>
+                                {
+                                    new HookRegistration { Mod = modName, Caller = method.FullName, IlOffset = inst.Offset, DetourMethod = detourMethod?.FullName }
+                                }
+                            };
+                            detoursDict[key] = entry;
+
+                            if (target == null || detourMethod == null)
+                                unsupported.Add(new UnsupportedEntry
+                                {
+                                    Mod = modName, Caller = method.FullName, IlOffset = inst.Offset,
+                                    ReasonCode = target == null ? "UNRESOLVED_TARGET" : "UNRESOLVED_DETOUR_METHOD",
+                                    Detail = target == null ? "WorldGen.DetourPass: pass name does not name a mapped vanilla gen pass"
+                                        : "WorldGen.DetourPass: GenPassDetour delegate does not bind one method"
+                                });
                         }
                     }
 
@@ -760,7 +883,8 @@ public class ModScanner
                             Mod = modName,
                             Caller = method.FullName,
                             IlOffset = inst.Offset,
-                            Op = "add"
+                            Op = "add",
+                            Manipulator = manipMethod?.FullName
                         });
 
                         if (target == null)
@@ -887,19 +1011,25 @@ public class ModScanner
                     }
 
                     string key = $"{mechanism}_{target?.FullName ?? inst.Offset.ToString()}";
-                    ilHooksDict[key] = new ILHookEntry
+                    if (!ilHooksDict.TryGetValue(key, out var ilHookEntry))
                     {
-                        Mechanism = mechanism,
-                        Target = target,
-                        Manipulator = manipMethod?.FullName,
-                        UsesEmitDelegate = usesEmitDelegate,
-                        DelegateSlots = slots,
-                        IsPure = isPure,
-                        Registrations = new List<HookRegistration>
+                        ilHookEntry = new ILHookEntry
                         {
-                            new HookRegistration { Mod = modName, Caller = caller, IlOffset = ilOffset, Op = "add" }
-                        }
-                    };
+                            Mechanism = mechanism,
+                            Target = target,
+                            Manipulator = manipMethod?.FullName,
+                            UsesEmitDelegate = usesEmitDelegate,
+                            DelegateSlots = slots,
+                            IsPure = isPure,
+                            Registrations = new List<HookRegistration>()
+                        };
+                        ilHooksDict[key] = ilHookEntry;
+                    }
+                    ilHookEntry.Registrations.Add(new HookRegistration
+                    {
+                        Mod = modName, Caller = caller, IlOffset = ilOffset, Op = "add",
+                        Manipulator = manipMethod?.FullName
+                    });
 
                     if (target == null)
                     {

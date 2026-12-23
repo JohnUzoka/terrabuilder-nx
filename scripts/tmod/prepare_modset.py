@@ -92,11 +92,25 @@ def main():
     # it). Fargo's Souls 2.0 and FargoSeeds (Best of Both Worlds) each bundle their own build of
     # StructureHelper.dll; both mods only call its Generator/Models API (structure data is an
     # embedded resource of the owning package, found through the Mod argument), so one shared copy
-    # serves both. The primary mod's copy wins, then alphabetical order; the others are rewritten
-    # so tModLoader loads that one: their Info dllReferences lose the name and their
+    # serves both. Ownership goes to the bundler that tModLoader sandboxes first — dependencies
+    # before dependents, then alphabetical — because each mod assembly links its bundled libraries
+    # at its own sandbox load, so the library must already be in the shared load context (Souls
+    # depends on FargoSeeds and loads after it; owning the copy there failed on hardware with
+    # "Failed to load AOT module 'FargoSeeds' ... a dependency cannot be found"). The others are
+    # rewritten so tModLoader loads that one: their Info dllReferences lose the name and their
     # lib/<name>.dll member is dropped.
     bundled = {}
-    ordered = [args.primary] + sorted(name for name in packages if name != args.primary)
+
+    def dependency_depth(name, path):
+        total = 0
+        for reference in packages[name]['info']['modReferences']:
+            dependency = reference.partition('@')[0]
+            if dependency in path:
+                raise ValueError(f'Mod dependency cycle: {dependency}')
+            total = max(total, 1 + dependency_depth(dependency, path | {dependency}))
+        return total
+
+    ordered = sorted(packages, key=lambda name: (dependency_depth(name, {name}), name))
     for name in ordered:
         package = packages[name]
         for library in list(package['info']['dllReferences']):

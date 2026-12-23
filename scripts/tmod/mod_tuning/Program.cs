@@ -88,8 +88,163 @@ for (int i = 0; i < attributes.Count; i++)
 
 if (name == "FargowiltasSouls")
 {
+    // 3. NPCID.Sets indexing guard (2.0 content-finalization failure on Switch).
+    //    EModeDD2GlobalNPC.AppliesToEntity indexes Terraria.ID.NPCID/Sets::
+    //    BelongsToInvasionOldOnesArmy[npc.type] and its own IsExcludedOOANPC[npc.type] raw; a Souls
+    //    npc.type reached past one of those arrays (IndexOutOfRangeException -> Souls disabled at
+    //    Configuring Content). tML sizes both from SetFactory._size, captured as NPCLoader.NPCCount
+    //    in NPCID.Sets..cctor and re-captured by NPCLoader.ResizeArrays, which re-runs that cctor
+    //    through LoaderUtils.ResetStaticMembers' reflection Invoker surgery. Whether the re-run
+    //    takes effect under the Switch full-AOT build is not visible statically, so each raw site
+    //    becomes NxSafeBool(arr, index, tag): an in-range read is unchanged, an out-of-range or
+    //    null read returns false, and the first such read logs the tag, the array length, the
+    //    failing npc.type, NPCLoader.NPCCount and NPCID.Count to the tModLoader log (INFO), which
+    //    says exactly which array stayed short and how short.
+    var target = module.GetType("FargowiltasSouls.Content.NPCs.EternityModeNPCs.VanillaEnemies.OOA.EModeDD2GlobalNPC");
+    if (target is null)
+    {
+        Console.WriteLine("SKIP FargowiltasSouls NPCID.Sets guard (EModeDD2GlobalNPC not in this build)");
+    }
+    else
+    {
+        var applies = target.Methods.Single(m => m.Name == "AppliesToEntity");
+        var boolArray = module.ImportReference(typeof(bool[]));
+        var int32 = module.ImportReference(typeof(int));
+        var stringType = module.ImportReference(typeof(string));
+        var concat = module.ImportReference(typeof(string).GetMethod("Concat", new[] { typeof(string), typeof(string) }));
+        var intToString = module.ImportReference(typeof(int).GetMethod("ToString", Type.EmptyTypes));
+        var shortToString = module.ImportReference(typeof(short).GetMethod("ToString", Type.EmptyTypes));
+        var tml = resolver.Resolve(module.AssemblyReferences.First(r => r.Name == "tModLoader"))
+            ?? throw new InvalidOperationException("FargowiltasSouls: tModLoader.dll is not in the reference directories");
+        var log4net = resolver.Resolve(module.AssemblyReferences.First(r => r.Name == "log4net"))
+            ?? throw new InvalidOperationException("FargowiltasSouls: log4net.dll is not in the reference directories");
+        var npcIdCount = module.ImportReference(tml.MainModule.GetType("Terraria.ID.NPCID").Fields.Single(f => f.Name == "Count"));
+        var npcCount = module.ImportReference(tml.MainModule.GetType("Terraria.ModLoader.NPCLoader").Methods.Single(m => m.Name == "get_NPCCount"));
+        var publicLogger = module.ImportReference(tml.MainModule.GetType("Terraria.ModLoader.Logging").Methods.Single(m => m.Name == "get_PublicLogger"));
+        var logInfo = module.ImportReference(log4net.MainModule.GetType("log4net.ILog").Methods.Single(m => m.Name == "Info"
+            && m.Parameters.Count == 1 && (m.Parameters[0].ParameterType.FullName == "System.String"
+                || m.Parameters[0].ParameterType.MetadataType == MetadataType.Object)));
+
+        var logged = new FieldDefinition("NxSetsLogged", FieldAttributes.Private | FieldAttributes.Static, module.TypeSystem.Boolean);
+        target.Fields.Add(logged);
+
+        // NxSafeBool(bool[] arr, int index, string tag): in-range reads arr[index]; a null or
+        // out-of-range read logs tag, length, index, NPCCount, NPCID.Count once and returns false.
+        var safe = new MethodDefinition("NxSafeBool", MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig, module.TypeSystem.Boolean);
+        safe.Parameters.Add(new ParameterDefinition("arr", ParameterAttributes.None, boolArray));
+        safe.Parameters.Add(new ParameterDefinition("index", ParameterAttributes.None, int32));
+        safe.Parameters.Add(new ParameterDefinition("tag", ParameterAttributes.None, stringType));
+        var il = safe.Body.GetILProcessor();
+        il.Append(il.Create(OpCodes.Ldarg_0));
+        var report = il.Create(OpCodes.Ldsfld, logged);             // entry with an empty evaluation stack
+        il.Append(il.Create(OpCodes.Brfalse, report));              // arr == null -> report
+        il.Append(il.Create(OpCodes.Ldarg_1));
+        il.Append(il.Create(OpCodes.Ldarg_0));
+        il.Append(il.Create(OpCodes.Ldlen));
+        il.Append(il.Create(OpCodes.Conv_I4));
+        il.Append(il.Create(OpCodes.Bge_Un, report));               // (uint)index >= arr.Length -> report
+        il.Append(il.Create(OpCodes.Ldarg_0));
+        il.Append(il.Create(OpCodes.Ldarg_1));
+        il.Append(il.Create(OpCodes.Ldelem_U1));
+        il.Append(il.Create(OpCodes.Ret));
+        // report once, then false (a plain false for every later read)
+        il.Append(report);                                        // report is itself `ldsfld logged`
+        var asFalse = il.Create(OpCodes.Ldc_I4_0);
+        il.Append(il.Create(OpCodes.Brtrue, asFalse));
+        il.Append(il.Create(OpCodes.Ldc_I4_1));
+        il.Append(il.Create(OpCodes.Stsfld, logged));
+        void AppendIntAsText()
+        {
+            il.Append(il.Create(OpCodes.Box, int32));
+            il.Append(il.Create(OpCodes.Callvirt, intToString));
+        }
+        var message = new VariableDefinition(stringType);
+        safe.Body.Variables.Add(message);
+        // msg = "…at " + tag; then msg += label + value for each of length, index, NPCCount, NPCID.Count
+        il.Append(il.Create(OpCodes.Ldstr, "Fargo's Souls NPCID.Sets read out of range at "));
+        il.Append(il.Create(OpCodes.Ldarg_2));
+        il.Append(il.Create(OpCodes.Call, concat));
+        il.Append(il.Create(OpCodes.Stloc, message));
+        void Piece(string label, Action value)
+        {
+            // message = message + (label + value): two Concat calls, one stack slot left.
+            // (One Concat here leaves the old message under the new one: four pieces leaked
+            // four values onto the stack and Mono rejected the whole method,
+            // "Invalid IL code … IL_00e0: ret", AOT skipped it and the interpreter fallback
+            // asserted interp.c:623 ioffset >= 0 on Switch.)
+            il.Append(il.Create(OpCodes.Ldloc, message));
+            il.Append(il.Create(OpCodes.Ldstr, label));
+            value();
+            il.Append(il.Create(OpCodes.Call, concat));
+            il.Append(il.Create(OpCodes.Call, concat));
+            il.Append(il.Create(OpCodes.Stloc, message));
+        }
+        Piece(": array length ", () =>
+        {
+            var lengthAsMinusOne = il.Create(OpCodes.Ldc_I4_M1);
+            il.Append(il.Create(OpCodes.Ldarg_0));
+            il.Append(il.Create(OpCodes.Brfalse, lengthAsMinusOne));
+            il.Append(il.Create(OpCodes.Ldarg_0));
+            il.Append(il.Create(OpCodes.Ldlen));
+            il.Append(il.Create(OpCodes.Conv_I4));
+            AppendIntAsText();
+            var lengthReady = il.Create(OpCodes.Nop);               // join: int (or -1) on the stack
+            il.Append(il.Create(OpCodes.Br, lengthReady));
+            il.Append(lengthAsMinusOne);
+            AppendIntAsText();
+            il.Append(lengthReady);
+        });
+        Piece(" npc.type ", () => { il.Append(il.Create(OpCodes.Ldarg_1)); AppendIntAsText(); });
+        Piece(" NPCCount ", () => { il.Append(il.Create(OpCodes.Call, npcCount)); AppendIntAsText(); });
+        Piece(" NPCID.Count ", () =>
+        {
+            il.Append(il.Create(OpCodes.Ldsfld, npcIdCount));
+            il.Append(il.Create(OpCodes.Box, module.ImportReference(typeof(short))));
+            il.Append(il.Create(OpCodes.Callvirt, shortToString));
+        });
+        // ILog::Info(object) takes [this=logger][message]: push the logger FIRST, then build the
+        // string. (Building first left the String as `this` and Mono aborted the guest at the first
+        // diagnostic: "System.String doesn't implement interface log4net.ILog".) A null logger
+        // skips the call; both branches reach `asFalse` with an empty stack.
+        var loggerLocal = new VariableDefinition(module.ImportReference(log4net.MainModule.GetType("log4net.ILog")));
+        safe.Body.Variables.Add(loggerLocal);
+        il.Append(il.Create(OpCodes.Call, publicLogger));
+        il.Append(il.Create(OpCodes.Stloc, loggerLocal));
+        il.Append(il.Create(OpCodes.Ldloc, loggerLocal));
+        il.Append(il.Create(OpCodes.Brfalse, asFalse));
+        il.Append(il.Create(OpCodes.Ldloc, loggerLocal));
+        il.Append(il.Create(OpCodes.Ldloc, message));
+        il.Append(il.Create(OpCodes.Ldstr, ": set arrays were not resized to mod content at this read; treating it as false"));
+        il.Append(il.Create(OpCodes.Call, concat));
+        il.Append(il.Create(OpCodes.Callvirt, logInfo));
+        il.Append(asFalse);
+        il.Append(il.Create(OpCodes.Ret));
+        target.Methods.Add(safe);
+
+        var safeRef = module.ImportReference(safe);
+        int patched = 0;
+        foreach (var fieldName in new[] { "BelongsToInvasionOldOnesArmy", "IsExcludedOOANPC" })
+        {
+            var load = applies.Body.Instructions.FirstOrDefault(i => i.OpCode.Code == Code.Ldsfld
+                && ((FieldReference)i.Operand).Name == fieldName);
+            if (load is null)
+                throw new InvalidOperationException($"FargowiltasSouls: AppliesToEntity no longer reads {fieldName}");
+            if (load.Next?.OpCode.Code != Code.Ldarg_1 || load.Next.Next?.Operand is not FieldReference { Name: "type" }
+                || load.Next.Next.Next?.OpCode.Code != Code.Ldelem_U1)
+                throw new InvalidOperationException($"FargowiltasSouls: unexpected {fieldName} index shape in {applies.FullName}");
+            var repl = applies.Body.GetILProcessor();
+            repl.Replace(load.Next.Next.Next, repl.Create(OpCodes.Call, safeRef));
+            repl.InsertAfter(load.Next.Next, repl.Create(OpCodes.Ldstr, fieldName));
+            patched++;
+        }
+        Console.WriteLine($"FIX FargowiltasSouls {target.Name}.AppliesToEntity: {patched} NPCID.Sets read(s) bounds-guarded; out-of-range reads false and log the short array once");
+        changed = true;
+    }
+}
+
+if (name == "FargowiltasSouls")
+{
     // 1.7.3.x-only: the banner is gone in 2.0, where FargowiltasMusic is a required
-    // modReference, so a "music mod not found" notice cannot be shown at all.
     var notification = module.GetType("FargowiltasSouls.Content.UI.NoMusicNotification");
     if (notification is null)
     {

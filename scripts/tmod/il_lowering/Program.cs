@@ -88,6 +88,14 @@ public class LoweredEditSpec
     public string TargetType { get; set; }
     public string TargetMethod { get; set; }
     public string TargetFullName { get; set; }
+    // The scanner writes constructors as bare "ctor"; reflection's MethodBase.Name is ".ctor"
+    // (or ".cctor"). The registry compares MethodBase.Name strings at runtime, so ldstr
+    // operands must carry the metadata name or constructor hooks never match (Daybreak
+    // InfoIcons UIWorldListItem::.ctor threw "Runtime ILHook … not lowered" despite lowering).
+    public string ReflectionTargetName =>
+        TargetFullName?.Contains("::.ctor(") == true ? ".ctor"
+        : TargetFullName?.Contains("::.cctor(") == true ? ".cctor"
+        : TargetMethod;
     // Declaring-type qualified method name: distinct targets may share a bare name (two different
     // types' .ctor), but each owns its own IsActive_/RegisteredCount_ selector fields.
     public string TargetFieldKey { get; set; }
@@ -225,24 +233,37 @@ public class Program
             string targetFullName = targetEl.GetProperty("full_name").GetString();
             bool targetIsStatic = targetEl.GetProperty("is_static").GetBoolean();
 
-            string manipFullName = hookEl.GetProperty("manipulator").GetString();
+            string defaultManipFullName = hookEl.GetProperty("manipulator").GetString();
             string mechanism = hookEl.GetProperty("mechanism").GetString();
 
-            // Find mod name from registrations
-            string modName = null;
+            // Stacked IL hooks: several mods may IL-hook ONE method with different manipulators
+            // (Fargo set: UIWorldCreation::BuildPage hooked by FargoSeeds AND FargowiltasSouls,
+            // ItemSlot::Draw by Daybreak AND FargowiltasSouls). Each add-registration is its own
+            // edit applied to the same body in scan order (= dependency-first = the order
+            // tModLoader's content load registers them), and each gets its own identity spec so
+            // runtime Register() binds every mod to its own edit. Registrations carry the
+            // manipulator per site; the entry-level manipulator is the fallback for older scans.
+            var hookEdits = new List<(string Mod, string Manip)>();
             if (hookEl.TryGetProperty("registrations", out var regsEl))
             {
                 foreach (var reg in regsEl.EnumerateArray())
                 {
-                    if (reg.TryGetProperty("mod", out var mProp))
-                    {
-                        modName = mProp.GetString();
-                        break;
-                    }
+                    if (reg.TryGetProperty("op", out var opEl) && opEl.GetString() == "remove")
+                        continue;
+                    string regMod = reg.TryGetProperty("mod", out var mProp) ? mProp.GetString() : null;
+                    string regManip = reg.TryGetProperty("manipulator", out var manipProp)
+                        && manipProp.ValueKind == JsonValueKind.String ? manipProp.GetString() : defaultManipFullName;
+                    if (regManip == null) continue;
+                    if (!hookEdits.Any(e => e.Mod == regMod && e.Manip == regManip))
+                        hookEdits.Add((regMod, regManip));
                 }
             }
+            if (hookEdits.Count == 0 && defaultManipFullName != null)
+                hookEdits.Add((null, defaultManipFullName));
+            if (hookEdits.Count == 0)
+                throw new NotSupportedException($"IL hook entry on {targetFullName} has no resolvable manipulator. Fail closed.");
 
-            Console.WriteLine($"\n[IL Hook Entry] Target: {targetFullName}, Manipulator: {manipFullName}, Mod: {modName}");
+            Console.WriteLine($"\n[IL Hook Entry] Target: {targetFullName}, Manipulators: {string.Join(", ", hookEdits.Select(e => e.Manip))}");
 
             // Resolve target method in game assembly
             // The inventory writes nested types as Outer+Inner; Cecil names them Outer/Inner.
@@ -286,6 +307,8 @@ public class Program
                 Console.WriteLine($"Created edited clone: {editedClone.FullName}");
             }
 
+            foreach (var (modName, manipFullName) in hookEdits)
+            {
             // Parse manipulator method declaration
             // e.g. "System.Void Luminance.Core.Graphics.ScreenShaderFixer::PerformEdit(MonoMod.Cil.ILContext,Luminance.Core.Hooking.ManagedILEdit)"
             ParseManipulatorName(manipFullName, out string manipDeclTypeName, out string manipMethodName);
@@ -419,8 +442,19 @@ public class Program
             PostProcessEditedClone(editedClone, hooksAsm, modRuntimeAsm, spec, ref totalSlotCounter);
 
             loweredSpecs.Add(spec);
+            }
 
-            // Build Two-Body Canonical Selector for targetMethod
+            // The PC Mono JIT coerces store-local type mismatches silently (no verifier pass in
+            // the runtime path tModLoader uses); the Switch AOT/verify path errors instead
+            // ("Store local stack type mismatch"). Souls' GamePadInput edit is exactly this:
+            // EmitDelegate(Func<Single,Double>) leaves an R8 that stloc.s 16 stores into an Int32
+            // local. Insert the conversion the JIT would have applied at cross-class stores.
+            RepairVerifierStoreTypes(editedClone);
+
+            // Build Two-Body Canonical Selector for targetMethod once, after all stacked edits
+            // have been chained onto the same edited clone. The selector activates the edited
+            // body only when EVERY registration has bound (Register counts up to spec count),
+            // so a missing edit falls back to vanilla rather than a half-applied body.
             BuildTwoBodySelector(targetMethod, vanillaClone, editedClone, hooksAsm, targetFieldKey);
         }
 
@@ -520,6 +554,145 @@ public class Program
             ?? throw new InvalidOperationException("MonoMod.Utils.DynamicReferenceManager::GetValue(object) not found.");
         object cell = Activator.CreateInstance(cellType, id, mvidHash);
         return (Delegate)getValue.Invoke(null, new[] { cell });
+    }
+
+    // Numeric type classes used by the ECMA/Mono stack verifier. Small ints share the I4 class.
+    private enum StackKind { Unknown, I4, I8, R4, R8, Ref }
+
+    private static StackKind ArgKind(Mono.Cecil.Cil.MethodBody body, int index)
+    {
+        var ps = body.Method.Parameters;
+        return index >= 0 && index < ps.Count ? KindOfType(ps[index].ParameterType) : StackKind.Unknown;
+    }
+
+    private static StackKind KindOfType(TypeReference type)
+    {
+        if (type == null) return StackKind.Unknown;
+        switch (type.FullName)
+        {
+            case "System.SByte": case "System.Byte": case "System.Int16": case "System.UInt16":
+            case "System.Int32": case "System.Boolean": case "System.Char":
+                return StackKind.I4;
+            case "System.Int64": case "System.UInt64":
+                return StackKind.I8;
+            case "System.Single": return StackKind.R4;
+            case "System.Double": return StackKind.R8;
+            default:
+                if (type.IsGenericParameter) return StackKind.Unknown;
+                return type.IsValueType ? StackKind.Unknown : StackKind.Ref;
+        }
+    }
+
+    // Backward producer analysis for the value a store consumes: mods insert straight-line
+    // regions (EmitDelegate splices), so the top-of-stack producer is a short backward chain.
+    // Any unknown/pop-ish instruction ends the chain (skip the repair, never guess).
+    private static StackKind ProducerKind(Mono.Cecil.Cil.MethodBody body, IList<Instruction> ins, int index, int depth)
+    {
+        if (index < 0 || depth > 6) return StackKind.Unknown;
+        var instr = ins[index];
+        var op = instr.OpCode.Code;
+        switch (op)
+        {
+            case Code.Call or Code.Callvirt or Code.Newobj:
+                return instr.Operand is MethodReference mr ? KindOfType(mr.ReturnType) : StackKind.Unknown;
+            case Code.Ldloc: case Code.Ldloc_S:
+                return instr.Operand is VariableDefinition vd ? KindOfType(vd.VariableType) : StackKind.Unknown;
+            case Code.Ldloc_0: return KindOfType(body.Variables[0].VariableType);
+            case Code.Ldloc_1: return KindOfType(body.Variables[1].VariableType);
+            case Code.Ldloc_2: return KindOfType(body.Variables[2].VariableType);
+            case Code.Ldloc_3: return KindOfType(body.Variables[3].VariableType);
+            case Code.Ldarg: case Code.Ldarg_S:
+                return instr.Operand is ParameterDefinition p ? KindOfType(p.ParameterType) : StackKind.Unknown;
+            case Code.Ldarg_0: return body.Method.HasThis ? StackKind.Ref : ArgKind(body, 0);
+            case Code.Ldarg_1: return ArgKind(body, body.Method.HasThis ? 0 : 1);
+            case Code.Ldarg_2: return ArgKind(body, body.Method.HasThis ? 1 : 2);
+            case Code.Ldarg_3: return ArgKind(body, body.Method.HasThis ? 2 : 3);
+            case Code.Ldfld or Code.Ldsfld:
+                return KindOfType(((FieldReference)instr.Operand).FieldType);
+            case Code.Ldc_I4 or Code.Ldc_I4_S or Code.Ldc_I4_0 or Code.Ldc_I4_1 or Code.Ldc_I4_2 or
+                 Code.Ldc_I4_3 or Code.Ldc_I4_4 or Code.Ldc_I4_5 or Code.Ldc_I4_6 or Code.Ldc_I4_7 or
+                 Code.Ldc_I4_8 or Code.Ldc_I4_M1:
+                return StackKind.I4;
+            case Code.Ldc_I8: return StackKind.I8;
+            case Code.Ldc_R4: return StackKind.R4;
+            case Code.Ldc_R8: return StackKind.R8;
+            case Code.Ldstr or Code.Ldnull: return StackKind.Ref;
+            case Code.Dup:
+                return ProducerKind(body, ins, index - 1, depth + 1);
+            case Code.Conv_I1 or Code.Conv_I2 or Code.Conv_I4 or Code.Conv_U or Code.Conv_U1 or Code.Conv_U2 or Code.Conv_U4:
+                return StackKind.I4;
+            case Code.Conv_I8 or Code.Conv_U8 or Code.Conv_Ovf_I4 or Code.Conv_Ovf_I4_Un or Code.Conv_Ovf_I8 or Code.Conv_Ovf_I8_Un or Code.Conv_Ovf_U4 or Code.Conv_Ovf_U4_Un or Code.Conv_Ovf_U8 or Code.Conv_Ovf_U8_Un:
+                return StackKind.I8;
+            case Code.Conv_R4: return StackKind.R4;
+            case Code.Conv_R8: return StackKind.R8;
+            case Code.Ldind_I1 or Code.Ldind_U1 or Code.Ldind_I2 or Code.Ldind_U2 or Code.Ldind_I4 or Code.Ldind_U4:
+                return StackKind.I4;
+            case Code.Ldind_I8: return StackKind.I8;
+            case Code.Ldind_R4: return StackKind.R4;
+            case Code.Ldind_R8: return StackKind.R8;
+            case Code.Add or Code.Add_Ovf or Code.Add_Ovf_Un or Code.Sub or Code.Sub_Ovf or Code.Sub_Ovf_Un or
+                 Code.Mul or Code.Mul_Ovf or Code.Mul_Ovf_Un or Code.Div or Code.Div_Un or Code.Rem or Code.Rem_Un:
+            {
+                var left = ProducerKind(body, ins, index - 2, depth + 1);
+                var right = ProducerKind(body, ins, index - 1, depth + 1);
+                if (left == StackKind.R8 || right == StackKind.R8) return StackKind.R8;
+                if (left == StackKind.R4 || right == StackKind.R4) return StackKind.R4;
+                if (left == StackKind.I8 || right == StackKind.I8) return StackKind.I8;
+                if (left == StackKind.I4 && right == StackKind.I4) return StackKind.I4;
+                return StackKind.Unknown;
+            }
+            case Code.Neg:
+                return ProducerKind(body, ins, index - 1, depth + 1);
+            case Code.Ldlen:
+                return StackKind.I4;
+            default:
+                return StackKind.Unknown;
+        }
+    }
+
+    // The PC Mono JIT coerces stack/local numeric mismatches at stloc (no verifier runs there);
+    // the Switch runtime verifies and hard-fails ("Store local stack type mismatch"). Insert the
+    // conversion the JIT would have inserted at numeric store sites in edited bodies.
+    private static int RepairVerifierStoreTypes(MethodDefinition method)
+    {
+        var il = method.Body.GetILProcessor();
+        var ins = method.Body.Instructions;
+        int repairs = 0;
+        for (int i = 0; i < ins.Count; i++)
+        {
+            var instr = ins[i];
+            VariableDefinition local = null;
+            switch (instr.OpCode.Code)
+            {
+                case Code.Stloc: case Code.Stloc_S: local = instr.Operand as VariableDefinition; break;
+                case Code.Stloc_0: local = method.Body.Variables.Count > 0 ? method.Body.Variables[0] : null; break;
+                case Code.Stloc_1: local = method.Body.Variables.Count > 1 ? method.Body.Variables[1] : null; break;
+                case Code.Stloc_2: local = method.Body.Variables.Count > 2 ? method.Body.Variables[2] : null; break;
+                case Code.Stloc_3: local = method.Body.Variables.Count > 3 ? method.Body.Variables[3] : null; break;
+                default: continue;
+            }
+            if (local == null) continue;
+            var localKind = KindOfType(local.VariableType);
+            if (localKind is StackKind.Unknown or StackKind.Ref) continue;
+            var pushedKind = ProducerKind(method.Body, ins, i - 1, 0);
+            if (pushedKind is StackKind.Unknown or StackKind.Ref) continue;
+            if (pushedKind == localKind) continue;
+            // I4/I8 widening/narrowing is verifier-legal only for equal classes; coerce exactly
+            // what Mono's JIT does at the store.
+            OpCode conv = localKind switch
+            {
+                StackKind.I4 => OpCodes.Conv_I4,
+                StackKind.I8 => OpCodes.Conv_I8,
+                StackKind.R4 => OpCodes.Conv_R4,
+                StackKind.R8 => OpCodes.Conv_R8,
+                _ => throw new InvalidOperationException($"No coercion conv for local kind {localKind}.")
+            };
+            il.InsertBefore(instr, il.Create(conv));
+            Console.WriteLine($"Verifier coercion: inserted {conv.Name} before {instr} (stloc : {local.VariableType.Name}) in {method.FullName}");
+            repairs++;
+            i++; // skip the inserted conversion
+        }
+        return repairs;
     }
 
     private static void PostProcessEditedClone(
@@ -1230,7 +1403,7 @@ public class Program
 
         // Fast-reject gate only: matches on the bare method name. Register does the exact
         // name + declaring-type + manipulator-identity checks, so a superset here is sound.
-        var distinctTargetNames = specs.Select(s => s.TargetMethod).Distinct().ToList();
+        var distinctTargetNames = specs.Select(s => s.ReflectionTargetName).Distinct().ToList();
         for (int i = 0; i < distinctTargetNames.Count; i++)
         {
             string tName = distinctTargetNames[i];
@@ -1531,8 +1704,9 @@ public class Program
 
             // Check targetName == spec.TargetMethod and declaring type (same bare names exist on
             // different types, e.g. two .ctor hooks); selector fields use the qualified key.
+            // Reflection reports constructors as ".ctor"/".cctor", so compare metadata names.
             il.Append(il.Create(OpCodes.Ldloc_0));
-            il.Append(il.Create(OpCodes.Ldstr, spec.TargetMethod));
+            il.Append(il.Create(OpCodes.Ldstr, spec.ReflectionTargetName));
             il.Append(il.Create(OpCodes.Call, stringEqRef));
             il.Append(il.Create(OpCodes.Brfalse, nextSpecLabel));
 
@@ -1998,7 +2172,7 @@ public class Program
             var nextLabel = il.Create(OpCodes.Nop);
 
             il.Append(il.Create(OpCodes.Ldloc_0));
-            il.Append(il.Create(OpCodes.Ldstr, spec.TargetMethod));
+            il.Append(il.Create(OpCodes.Ldstr, spec.ReflectionTargetName));
             il.Append(il.Create(OpCodes.Call, stringEqRef));
             il.Append(il.Create(OpCodes.Brfalse, nextLabel));
 
