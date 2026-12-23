@@ -12,6 +12,12 @@
 #else
 #include <FNA3D.h>
 #endif
+#if defined(MONO_NX_PERF_EXTRA)
+#include <EGL/egl.h>
+#include <glad/glad.h>
+#include <limits.h>
+#include <stdatomic.h>
+#endif
 #include <mono/metadata/loader.h>
 #include <mono/metadata/appdomain.h>
 #include <mono/metadata/class.h>
@@ -168,10 +174,8 @@ typedef struct NxPadSlot {
     bool fps_combo;
 } NxPadSlot;
 
-/* Frame timing (NX_PHASE log lines, SDL_PollEvent/FNA3D_SwapBuffers wrappers) is a
- * measurement build option: make MONO_NX_PHASE_TIMING=1. Default builds keep the
- * managed hook entry points (patched Terraria calls them every frame) and the input
- * latch, but do no timing, reporting or call wrapping.
+/* MONO_NX_PHASE_TIMING adds NX_PHASE reports and wall timing to the SDL/FNA3D
+ * wrappers. The input latch itself does not depend on that timing build option.
  */
 #if defined(MONO_NX_PHASE_TIMING)
 typedef struct NxPhase {
@@ -214,9 +218,336 @@ static NxPhase update_phase;
 static NxPhase draw_phase;
 static NxPhase poll_phase;
 static NxPhase swap_phase;
+#endif
+
 /* Derived from the public declarations, including their calling convention. */
 extern __typeof__(SDL_PollEvent) __real_SDL_PollEvent;
 extern __typeof__(FNA3D_SwapBuffers) __real_FNA3D_SwapBuffers;
+
+#if defined(MONO_NX_PERF_EXTRA)
+extern __typeof__(SDL_GL_SwapWindow) __real_SDL_GL_SwapWindow;
+extern __typeof__(SDL_GL_DeleteContext) __real_SDL_GL_DeleteContext;
+
+#if defined(MONO_NX_TMOD_FRAME_STATS)
+void mono_nx_frame_stats_swap(SDL_Window *window, bool copied);
+#endif
+
+static void extra_swap_window(SDL_Window *window, bool copied)
+{
+#if defined(MONO_NX_TMOD_FRAME_STATS)
+    mono_nx_frame_stats_swap(window, copied);
+#else
+    (void)copied;
+    __real_SDL_GL_SwapWindow(window);
+#endif
+}
+
+/* One extra attempt during the next 60 Hz slot, plus the same 2 ms margin as
+ * second_present. Anchor it before the real SDL swap so a slow swap consumes
+ * time rather than extending the deadline. Never sleep or move a late attempt.
+ */
+#define NX_EXTRA_HZ 60
+#define NX_EXTRA_SLACK_MS 2
+#define NX_EXTRA_GL_PROCS(X) \
+    X(BindFramebuffer, PFNGLBINDFRAMEBUFFERPROC, "EXT") \
+    X(BindRenderbuffer, PFNGLBINDRENDERBUFFERPROC, "EXT") \
+    X(RenderbufferStorage, PFNGLRENDERBUFFERSTORAGEPROC, "EXT") \
+    X(FramebufferRenderbuffer, PFNGLFRAMEBUFFERRENDERBUFFERPROC, "EXT") \
+    X(CheckFramebufferStatus, PFNGLCHECKFRAMEBUFFERSTATUSPROC, "EXT") \
+    X(BlitFramebuffer, PFNGLBLITFRAMEBUFFERPROC, "EXT") \
+    X(GenFramebuffers, PFNGLGENFRAMEBUFFERSPROC, "EXT") \
+    X(DeleteFramebuffers, PFNGLDELETEFRAMEBUFFERSPROC, "EXT") \
+    X(GenRenderbuffers, PFNGLGENRENDERBUFFERSPROC, "EXT") \
+    X(DeleteRenderbuffers, PFNGLDELETERENDERBUFFERSPROC, "EXT") \
+    X(GetIntegerv, PFNGLGETINTEGERVPROC, "") \
+    X(IsEnabled, PFNGLISENABLEDPROC, "") \
+    X(Enable, PFNGLENABLEPROC, "") \
+    X(Disable, PFNGLDISABLEPROC, "")
+
+static struct {
+#define NX_EXTRA_DECLARE(name, type, suffix) type name;
+    NX_EXTRA_GL_PROCS(NX_EXTRA_DECLARE)
+#undef NX_EXTRA_DECLARE
+} extra_gl;
+
+typedef struct NxExtraDrawable {
+    SDL_Window *window;
+    EGLSurface surface;
+    unsigned epoch;
+    int width, height;
+} NxExtraDrawable;
+
+/* GL objects and counters are owned by the game/video thread. Only the applet
+ * hook's generation is shared. The thread-local flag limits capture to the
+ * SDL call nested inside the real FNA3D swap, not unrelated SDL users.
+ */
+static _Thread_local bool extra_in_fna_swap;
+static atomic_uint extra_drawable_epoch;
+static struct {
+    bool enabled, pending, gl_loaded;
+    SDL_GLContext context;
+    NxExtraDrawable captured_drawable;
+    GLuint fbo, color;
+    int width, height;
+    AppletHookCookie applet_hook;
+    uint64_t hz, max_age, full_swap_tick, report_tick;
+    uint64_t full, captured, missing_context, missing_drawable, missing_gl;
+    uint64_t requested, submitted, no_source, changed, late;
+} extra;
+
+static bool extra_load_gl(void)
+{
+#define NX_EXTRA_LOAD(name, type, suffix) \
+    do { \
+        extra_gl.name = (type)SDL_GL_GetProcAddress("gl" #name); \
+        if (!extra_gl.name && sizeof(suffix) > 1) \
+            extra_gl.name = (type)SDL_GL_GetProcAddress("gl" #name suffix); \
+        if (!extra_gl.name) \
+            return false; \
+    } while (0);
+    NX_EXTRA_GL_PROCS(NX_EXTRA_LOAD)
+#undef NX_EXTRA_LOAD
+    return true;
+}
+#undef NX_EXTRA_GL_PROCS
+
+static void extra_applet_event(AppletHookType event, void *unused)
+{
+    (void)unused;
+    if (event == AppletHookType_OnFocusState || event == AppletHookType_OnResume ||
+        event == AppletHookType_OnOperationMode || event == AppletHookType_OnPerformanceMode)
+        atomic_fetch_add_explicit(&extra_drawable_epoch, 1, memory_order_relaxed);
+}
+
+static void extra_poll_event(const SDL_Event *event, int found)
+{
+    if (!extra.enabled || !found || !event || event->type != SDL_WINDOWEVENT)
+        return;
+    switch (event->window.event) {
+    case SDL_WINDOWEVENT_SHOWN:
+    case SDL_WINDOWEVENT_HIDDEN:
+    case SDL_WINDOWEVENT_RESIZED:
+    case SDL_WINDOWEVENT_SIZE_CHANGED:
+    case SDL_WINDOWEVENT_MINIMIZED:
+    case SDL_WINDOWEVENT_RESTORED:
+    case SDL_WINDOWEVENT_FOCUS_GAINED:
+    case SDL_WINDOWEVENT_FOCUS_LOST:
+    case SDL_WINDOWEVENT_DISPLAY_CHANGED:
+        atomic_fetch_add_explicit(&extra_drawable_epoch, 1, memory_order_relaxed);
+        break;
+    }
+}
+
+static void extra_report(uint64_t now, const char *reason)
+{
+    if (!reason && now - extra.report_tick < extra.hz * NX_INPUT_REPORT_SECONDS)
+        return;
+    extra.report_tick = now;
+    io_debugf("NX_EXTRA %s totals full=%" PRIu64 " captured=%" PRIu64
+        " capture_context=%" PRIu64 " capture_drawable=%" PRIu64 " capture_gl=%" PRIu64
+        " requested=%" PRIu64 " submitted=%" PRIu64 " no_source=%" PRIu64
+        " drawable_changed=%" PRIu64 " late=%" PRIu64,
+        reason ? reason : "active", extra.full, extra.captured, extra.missing_context,
+        extra.missing_drawable, extra.missing_gl, extra.requested, extra.submitted,
+        extra.no_source, extra.changed, extra.late);
+}
+
+/* The Switch SDL driver has one native window. Use the same dimensions as
+ * Mesa's window-surface allocator; legacy Switch EGL does not fill EGL_WIDTH
+ * and EGL_HEIGHT for window surfaces. The EGL handle also detects replacement.
+ */
+static bool extra_get_drawable(SDL_Window *window, NxExtraDrawable *out)
+{
+    if (!window || SDL_GL_GetCurrentWindow() != window ||
+        (SDL_GetWindowFlags(window) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) ||
+        appletGetFocusState() != AppletFocusState_InFocus)
+        return false;
+    const unsigned epoch = atomic_load_explicit(&extra_drawable_epoch, memory_order_relaxed);
+    const EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
+    u32 width, height;
+    if (surface == EGL_NO_SURFACE || eglGetCurrentSurface(EGL_READ) != surface ||
+        R_FAILED(nwindowGetDimensions(nwindowGetDefault(), &width, &height)) ||
+        !width || !height || width > INT_MAX || height > INT_MAX)
+        return false;
+    *out = (NxExtraDrawable){window, surface, epoch, (int)width, (int)height};
+    return true;
+}
+
+static void extra_forget_objects(void)
+{
+    extra.fbo = extra.color = 0;
+    extra.width = extra.height = 0;
+}
+
+static void extra_delete_objects(void)
+{
+    if (extra.fbo)
+        extra_gl.DeleteFramebuffers(1, &extra.fbo);
+    if (extra.color)
+        extra_gl.DeleteRenderbuffers(1, &extra.color);
+    extra_forget_objects();
+}
+
+/* Only call this with the owner context current. Do not leave GL bindings
+ * different from FNA3D's cache. Reuse storage until the native size changes.
+ */
+static bool extra_resize(int width, int height)
+{
+    if (extra.width == width && extra.height == height)
+        return extra.fbo != 0;
+    extra_delete_objects();
+    extra_gl.GenFramebuffers(1, &extra.fbo);
+    extra_gl.GenRenderbuffers(1, &extra.color);
+    if (extra.fbo && extra.color) {
+        GLint previous_renderbuffer, previous_draw;
+        extra_gl.GetIntegerv(GL_RENDERBUFFER_BINDING, &previous_renderbuffer);
+        extra_gl.GetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_draw);
+        extra_gl.BindRenderbuffer(GL_RENDERBUFFER, extra.color);
+        /* The pinned Switch EGL window format is single-sample RGBA8 UNORM. */
+        extra_gl.RenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, width, height);
+        extra_gl.BindRenderbuffer(GL_RENDERBUFFER, (GLuint)previous_renderbuffer);
+        extra_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, extra.fbo);
+        extra_gl.FramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+            GL_RENDERBUFFER, extra.color);
+        const GLenum status = extra_gl.CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+        extra_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)previous_draw);
+        if (status != GL_FRAMEBUFFER_COMPLETE)
+            extra_delete_objects();
+    } else {
+        extra_delete_objects();
+    }
+    /* Do not retry a failed allocation on every swap. */
+    extra.width = width;
+    extra.height = height;
+    return extra.fbo != 0;
+}
+
+static void extra_blit(GLuint read, GLuint draw)
+{
+    GLint previous_read, previous_draw;
+    extra_gl.GetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous_read);
+    extra_gl.GetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &previous_draw);
+    const bool scissor = extra_gl.IsEnabled(GL_SCISSOR_TEST);
+    if (scissor)
+        extra_gl.Disable(GL_SCISSOR_TEST);
+    if (read != (GLuint)previous_read)
+        extra_gl.BindFramebuffer(GL_READ_FRAMEBUFFER, read);
+    if (draw != (GLuint)previous_draw)
+        extra_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+    extra_gl.BlitFramebuffer(0, 0, extra.width, extra.height, 0, 0, extra.width, extra.height,
+        GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (draw != (GLuint)previous_draw)
+        extra_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)previous_draw);
+    if (read != (GLuint)previous_read)
+        extra_gl.BindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)previous_read);
+    if (scissor)
+        extra_gl.Enable(GL_SCISSOR_TEST);
+}
+
+static void extra_capture(SDL_Window *window)
+{
+    SDL_GLContext context = SDL_GL_GetCurrentContext();
+    if (!context || (extra.context && context != extra.context)) {
+        ++extra.missing_context;
+        return;
+    }
+    NxExtraDrawable drawable;
+    if (!extra_get_drawable(window, &drawable)) {
+        ++extra.missing_drawable;
+        return;
+    }
+    if (!extra.context) {
+        extra.context = context;
+        extra.gl_loaded = extra_load_gl();
+    }
+    if (!extra.gl_loaded || !extra_resize(drawable.width, drawable.height)) {
+        ++extra.missing_gl;
+        return;
+    }
+    extra_blit(0, extra.fbo);
+    extra.captured_drawable = drawable;
+    extra.pending = true;
+    ++extra.captured;
+    extra.full_swap_tick = armGetSystemTick();
+}
+
+void SDLCALL __wrap_SDL_GL_SwapWindow(SDL_Window *window)
+{
+    if (extra_in_fna_swap) {
+        extra_in_fna_swap = false;
+        extra_capture(window);
+    }
+    extra_swap_window(window, false);
+}
+
+void SDLCALL __wrap_SDL_GL_DeleteContext(SDL_GLContext context)
+{
+    if (context && context == extra.context) {
+        extra.pending = false;
+        if (context == SDL_GL_GetCurrentContext())
+            extra_delete_objects();
+        else
+            extra_forget_objects(); /* A noncurrent FNA context owns and frees its objects. */
+        extra.context = NULL;
+    }
+    __real_SDL_GL_DeleteContext(context);
+}
+
+static void extra_set_mode(mono_bool enabled)
+{
+    const bool on = enabled != 0;
+    if (extra.enabled == on)
+        return;
+    extra.enabled = on;
+    extra.pending = false;
+    if (on) {
+        extra.hz = armGetSystemTickFreq();
+        extra.max_age = extra.hz / NX_EXTRA_HZ + extra.hz * NX_EXTRA_SLACK_MS / 1000;
+        appletHook(&extra.applet_hook, extra_applet_event, NULL);
+    } else {
+        appletUnhook(&extra.applet_hook);
+        if (extra.context && extra.context == SDL_GL_GetCurrentContext()) {
+            extra_delete_objects();
+            extra.context = NULL;
+        }
+    }
+    extra_report(armGetSystemTick(), on ? "enabled" : "disabled");
+}
+
+static void extra_present(void)
+{
+    if (!extra.enabled)
+        return;
+    ++extra.requested;
+    const uint64_t now = armGetSystemTick();
+    if (!extra.pending) {
+        ++extra.no_source;
+    } else {
+        /* An attempt consumes the image, even if the drawable or timing is no longer safe. */
+        extra.pending = false;
+        const NxExtraDrawable *source = &extra.captured_drawable;
+        NxExtraDrawable current;
+        if (now - extra.full_swap_tick > extra.max_age) {
+            ++extra.late;
+        } else if (SDL_GL_GetCurrentContext() != extra.context ||
+            !extra_get_drawable(source->window, &current) ||
+            current.surface != source->surface || current.epoch != source->epoch ||
+            current.width != source->width || current.height != source->height) {
+            ++extra.changed;
+        } else {
+            extra_blit(extra.fbo, 0);
+            if (armGetSystemTick() - extra.full_swap_tick > extra.max_age) {
+                ++extra.late;
+            } else if (atomic_load_explicit(&extra_drawable_epoch, memory_order_relaxed) != source->epoch) {
+                ++extra.changed;
+            } else {
+                extra_swap_window(source->window, true);
+                ++extra.submitted;
+            }
+        }
+    }
+    extra_report(now, NULL);
+}
 #endif
 
 static NxPadSample read_pad(unsigned index)
@@ -784,8 +1115,6 @@ static int swkbd_after_drain(SDL_Event *event)
 }
 #endif
 
-#if defined(MONO_NX_PHASE_TIMING)
-
 /* These APIs run on the game/video thread, never the input sampler. The
  * linker also wraps function addresses returned by the static dl-shims.
  * Record every completed call while registered, including outside Tick.
@@ -795,11 +1124,18 @@ static int swkbd_after_drain(SDL_Event *event)
  */
 int SDLCALL __wrap_SDL_PollEvent(SDL_Event *event)
 {
+#if defined(MONO_NX_PHASE_TIMING)
     if (!registered || stopping)
         return __real_SDL_PollEvent(event);
     uint64_t begin = armGetSystemTick();
+#endif
     int result = __real_SDL_PollEvent(event);
+#if defined(MONO_NX_PHASE_TIMING)
     record_phase(&poll_phase, begin, armGetSystemTick());
+#endif
+#if defined(MONO_NX_PERF_EXTRA)
+    extra_poll_event(event, result);
+#endif
     return result ? result : swkbd_after_drain(event);
 }
 
@@ -807,6 +1143,7 @@ void __wrap_FNA3D_SwapBuffers(FNA3D_Device *device,
     FNA3D_Rect *sourceRectangle, FNA3D_Rect *destinationRectangle,
     void *overrideWindowHandle)
 {
+#if defined(MONO_NX_PHASE_TIMING)
     if (!registered || stopping) {
         __real_FNA3D_SwapBuffers(device, sourceRectangle, destinationRectangle,
             overrideWindowHandle);
@@ -816,31 +1153,32 @@ void __wrap_FNA3D_SwapBuffers(FNA3D_Device *device,
 #if defined(MONO_NX_GPU_TIMING)
     nx_gpu_frame_end();
 #endif
+#endif
+#if defined(MONO_NX_PERF_EXTRA)
+    const bool capture = extra.enabled;
+    if (capture) {
+        ++extra.full;
+        extra.pending = false;
+        extra_in_fna_swap = true;
+    }
+#endif
     __real_FNA3D_SwapBuffers(device, sourceRectangle, destinationRectangle,
         overrideWindowHandle);
+#if defined(MONO_NX_PERF_EXTRA)
+    if (capture)
+        extra_in_fna_swap = false;
+#endif
+#if defined(MONO_NX_PHASE_TIMING)
 #if defined(MONO_NX_GPU_TIMING)
     nx_gpu_frame_begin();
 #endif
     record_phase(&swap_phase, begin, armGetSystemTick());
-}
-#else
-extern __typeof__(SDL_PollEvent) __real_SDL_PollEvent;
-extern __typeof__(FNA3D_SwapBuffers) __real_FNA3D_SwapBuffers;
-
-int SDLCALL __wrap_SDL_PollEvent(SDL_Event *event)
-{
-    int result = __real_SDL_PollEvent(event);
-    return result ? result : swkbd_after_drain(event);
-}
-
-void __wrap_FNA3D_SwapBuffers(FNA3D_Device *device,
-    FNA3D_Rect *sourceRectangle, FNA3D_Rect *destinationRectangle,
-    void *overrideWindowHandle)
-{
-    __real_FNA3D_SwapBuffers(device, sourceRectangle, destinationRectangle,
-        overrideWindowHandle);
-}
 #endif
+#if defined(MONO_NX_PERF_EXTRA)
+    if (capture)
+        extra_report(armGetSystemTick(), NULL);
+#endif
+}
 
 /* Matches managed static byte GetButton(IntPtr controller, int button). */
 static uint8_t get_button(SDL_GameController *controller, int button)
@@ -930,6 +1268,10 @@ void nx_input_register(void)
     mono_add_internal_call("Terraria.NxInputDiag.InputDiagnostics::BeginDraw", (const void *)begin_draw);
     mono_add_internal_call("Terraria.NxInputDiag.InputDiagnostics::EndDraw", (const void *)end_draw);
     mono_add_internal_call("Terraria.NxInputDiag.InputDiagnostics::GetButton", (const void *)get_button);
+#if defined(MONO_NX_PERF_EXTRA)
+    mono_add_internal_call("Terraria.Main::_NXPerfExtraMode", (const void *)extra_set_mode);
+    mono_add_internal_call("Terraria.Main::_NXPerfPresentExtra", (const void *)extra_present);
+#endif
 #if defined(MONO_NX_PHASE_TIMING)
     io_debugf("NX_INPUT internal calls registered; NX_PHASE every 5s (count=window/total; first=-1 means not reached; poll/swap=native inclusive wall time, may overlap Tick)");
 #endif
@@ -939,6 +1281,9 @@ void nx_input_shutdown(void)
 {
     if (!registered)
         return;
+#if defined(MONO_NX_PERF_EXTRA)
+    extra_set_mode(0);
+#endif
     mutexLock(&input_lock);
     stopping = true;
     mutexUnlock(&input_lock);

@@ -10,6 +10,8 @@
     "-Wl,-Map,@MAP@",
     "-Wl,--wrap=SDL_PollEvent",
     "-Wl,--wrap=FNA3D_SwapBuffers",
+    "-Wl,--wrap=SDL_GL_SwapWindow",
+    "-Wl,--wrap=SDL_GL_DeleteContext",
     "-specs=/work/native/interpreter/aot-method-tables.specs",
     "-L/toolchain/mesa/lib"
   ],

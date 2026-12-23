@@ -26,6 +26,9 @@
       "native/patches/mono-coop-managed-allocator.patch",
       "native/patches/mono-aot-alc-resolve.patch"
     ],
+    "aot_compiler_patches": [
+      "native/patches/mono-aot-large-method-ssa.patch"
+    ],
     "upstreamed_patches_do_not_apply": [
       "native/patches/mono-switch-table-data-memory.patch",
       "native/patches/runtime-release-sockets-console.patch"

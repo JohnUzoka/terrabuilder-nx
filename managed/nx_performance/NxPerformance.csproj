@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>NxPerformance</AssemblyName>
+    <RootNamespace>NxPerformance</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="TileChunkCache.cs" />
+    <Compile Include="LightingWorker.cs" />
+    <Compile Include="TileTargetSplit.cs" />
+    <Reference Include="FNA"><HintPath>$(FnaPath)</HintPath><Private>false</Private></Reference>
+    <EmbeddedResource Include="$(TileLightingEffect)" LogicalName="NxPerformance.TileLighting.fxb" />
+  </ItemGroup>
+  <Target Name="ValidatePerformanceInputs" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(FnaPath)' == '' or !Exists('$(FnaPath)')" Text="Provide -p:FnaPath=/absolute/path/to/FNA.dll" />
+    <Error Condition="'$(TileLightingEffect)' == '' or !Exists('$(TileLightingEffect)')" Text="Provide -p:TileLightingEffect=/absolute/path/to/TileLighting.fxb (compiled from TileLighting.fx)" />
+  </Target>
+</Project>

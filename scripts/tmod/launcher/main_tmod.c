@@ -1,6 +1,8 @@
 #include "core.h"
 #include "nx_input.h"
 #include "nx_runtime_config.h"
+// gc_mode.c: play-time SGen soft heap limit, switched by the patched game.
+void mono_nx_gc_mode_register(void);
 #if defined(MONO_NX_USE_AOT)
 #include <mono/utils/mono-error.h>
 // This lookup is exported by the pinned mono-nx SDK, but not its public headers.
@@ -17,6 +19,13 @@ extern void mono_threads_exit_gc_unsafe_region(void *cookie, void **stackpointer
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(MONO_NX_GC_STATS) || defined(MONO_NX_GC_TRACE)
+#include <stdatomic.h>
+#endif
+#if defined(MONO_NX_GC_TRACE)
+#include "gc_trace.h"
+static bool gc_trace_requested;
+#endif
 #if defined(MONO_NX_GC_STATS)
 #include <malloc.h>
 #include <mono/metadata/mono-gc.h>
@@ -37,7 +46,7 @@ static void ensure_sd_directory(const char *path)
 
 // Optional SD file /mono/gc_params.txt: one line, passed to SGen as MONO_GC_PARAMS
 // (e.g. "nursery-size=16m" or "major=marksweep,nursery-size=32m"). Lets GC settings be
-// compared by editing a text file instead of rebuilding. Absent file = SGen defaults.
+// compared by editing a text file instead of rebuilding.
 #define GC_PARAMS_PATH "/mono/gc_params.txt"
 static void apply_gc_params_file(void)
 {
@@ -56,12 +65,14 @@ static void apply_gc_params_file(void)
     fclose(f);
 }
 
-#if defined(MONO_NX_GC_STATS)
-// Measurement build only (MONO_NX_GC_STATS=1): every 5 s log GC counts/time and memory
-// use of both heap halves. Runs on its own native thread and only reads counters that
-// need no Mono thread attachment (atomics / plain 64-bit loads, newlib mallinfo).
+#if defined(MONO_NX_GC_STATS) || defined(MONO_NX_GC_TRACE)
+// This native worker is not attached to Mono.
 static Thread gc_stats_thread;
-static volatile bool gc_stats_stop;
+static atomic_bool gc_stats_stop;
+#endif
+
+#if defined(MONO_NX_GC_STATS)
+// Every 5 s log cumulative collection and memory counters from both heap halves.
 static void gc_stats_log(uint64_t start, bool final)
 {
     struct mallinfo mi = mallinfo();
@@ -75,15 +86,33 @@ static void gc_stats_log(uint64_t start, bool final)
         mono_gc_get_heap_size() / 1048576.0,
         mi.uordblks / 1048576.0, mi.arena / 1048576.0);
 }
+#endif
+
+#if defined(MONO_NX_GC_STATS) || defined(MONO_NX_GC_TRACE)
 static void gc_stats_worker(void *arg)
 {
+#if defined(MONO_NX_GC_STATS)
     uint64_t start = (uint64_t)(uintptr_t)arg;
-    while (!gc_stats_stop) {
-        for (int i = 0; i < 50 && !gc_stats_stop; ++i)
+#else
+    (void)arg;
+#endif
+    while (!atomic_load_explicit(&gc_stats_stop, memory_order_acquire)) {
+        for (int i = 0; i < 50 && !atomic_load_explicit(&gc_stats_stop, memory_order_acquire); ++i) {
+#if defined(MONO_NX_GC_TRACE)
+            if (gc_trace_requested)
+                mono_nx_gc_trace_drain();
+#endif
             svcSleepThread(100000000LL);
-        if (!gc_stats_stop)
+        }
+#if defined(MONO_NX_GC_STATS)
+        if (!atomic_load_explicit(&gc_stats_stop, memory_order_acquire))
             gc_stats_log(start, false);
+#endif
     }
+#if defined(MONO_NX_GC_TRACE)
+    if (gc_trace_requested)
+        mono_nx_gc_trace_drain();
+#endif
 }
 #endif
 
@@ -310,31 +339,52 @@ int main(int argc, char *argv[])
 #endif
 
     apply_gc_params_file();
+#if defined(MONO_NX_GC_TRACE)
+    gc_trace_requested = mono_nx_gc_trace_init();
+#endif
     domain = mono_jit_init("embedded_mono");
     if (!domain)
     {
         fatal_error("Failed to initialize mono domain\n");
         return 1;
     }
-#if defined(MONO_NX_GC_STATS)
+#if defined(MONO_NX_GC_STATS) || defined(MONO_NX_GC_TRACE)
     uint64_t gc_stats_start = armGetSystemTick();
-    // Lowest priority on application cores (0x3B enables preemptive multithreading;
-    // 0x3F is invalid on cores 0..2 and outside hbloader's allowed 0x1C..0x3B NPDM mask).
-    Result gc_stats_rc = threadCreate(&gc_stats_thread, gc_stats_worker,
-        (void *)(uintptr_t)gc_stats_start, NULL, 0x4000, 0x3B, -2);
-    if (R_SUCCEEDED(gc_stats_rc)) {
-        gc_stats_rc = threadStart(&gc_stats_thread);
-        if (R_FAILED(gc_stats_rc))
-            threadClose(&gc_stats_thread);
+    bool gc_stats_running = false;
+#if defined(MONO_NX_GC_STATS)
+    bool gc_worker_requested = true;
+#else
+    bool gc_worker_requested = gc_trace_requested;
+#endif
+    if (gc_worker_requested) {
+        // Lowest priority on application cores (0x3B enables preemptive multithreading;
+        // 0x3F is invalid on cores 0..2 and outside hbloader's allowed 0x1C..0x3B NPDM mask).
+        Result gc_stats_rc = threadCreate(&gc_stats_thread, gc_stats_worker,
+            (void *)(uintptr_t)gc_stats_start, NULL, 0x4000, 0x3B, -2);
+        if (R_SUCCEEDED(gc_stats_rc)) {
+            gc_stats_rc = threadStart(&gc_stats_thread);
+            if (R_FAILED(gc_stats_rc))
+                threadClose(&gc_stats_thread);
+        }
+        gc_stats_running = R_SUCCEEDED(gc_stats_rc);
+        if (!gc_stats_running) {
+#if defined(MONO_NX_GC_TRACE)
+            if (gc_trace_requested) {
+                mono_nx_gc_trace_disable();
+                io_debugf("NX_GC_TRACE disabled: GC worker could not start");
+            }
+#endif
+            io_debugf("NX_GC worker thread failed (rc=0x%x)", gc_stats_rc);
+        }
     }
-    bool gc_stats_running = R_SUCCEEDED(gc_stats_rc);
+#if defined(MONO_NX_GC_STATS)
     if (gc_stats_running)
         io_debugf("NX_GC stats every 5s: started (counts cumulative; times in ms; managed_alloc = SGen current GC OS allocation, malloc = newlib half)");
-    else
-        io_debugf("NX_GC stats every 5s: thread failed (rc=0x%x)", gc_stats_rc);
+#endif
 #endif
     // Mono initializes the internal-call table during mono_jit_init.
     nx_input_register();
+    mono_nx_gc_mode_register();
 #if defined(MONO_NX_USE_ROMFS)
     // Mount RomFS only after external config, ICU, and the Mono BCL have been
     // initialized from SD:/mono. Changing the default device earlier would
@@ -412,12 +462,18 @@ int main(int argc, char *argv[])
 
     mono_jit_exec(domain, assembly, 2, monoargs);
     nx_input_shutdown();
-#if defined(MONO_NX_GC_STATS)
+#if defined(MONO_NX_GC_TRACE)
+    if (gc_trace_requested)
+        mono_nx_gc_trace_disable();
+#endif
+#if defined(MONO_NX_GC_STATS) || defined(MONO_NX_GC_TRACE)
     if (gc_stats_running) {
-        gc_stats_stop = true;
+        atomic_store_explicit(&gc_stats_stop, true, memory_order_release);
         threadWaitForExit(&gc_stats_thread);
         threadClose(&gc_stats_thread);
     }
+#endif
+#if defined(MONO_NX_GC_STATS)
     gc_stats_log(gc_stats_start, true);
 #endif
 
