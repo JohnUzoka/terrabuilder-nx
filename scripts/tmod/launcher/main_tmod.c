@@ -78,13 +78,15 @@ static void gc_stats_log(uint64_t start, bool final)
     struct mallinfo mi = mallinfo();
     double elapsed = (double)(armGetSystemTick() - start) / (double)armGetSystemTickFreq();
     io_debugf("NX_GC%s elapsed=%.3fs minor=%d major=%d minor_ms=%.3f major_ms=%.3f "
-        "major_conc_ms=%.3f managed_alloc_mb=%.1f malloc_used_mb=%.1f malloc_arena_mb=%.1f",
+        "major_conc_ms=%.3f managed_alloc_mb=%.1f malloc_used_mb=%.1f malloc_arena_mb=%.1f "
+        "malloc_free_mb=%.1f malloc_top_free_mb=%.1f malloc_free_chunks=%d",
         final ? " final" : "", elapsed,
         mono_gc_collection_count(0), mono_gc_collection_count(1),
         mono_gc_stats.minor_gc_time / 10000.0, mono_gc_stats.major_gc_time / 10000.0,
         mono_gc_stats.major_gc_time_concurrent / 10000.0,
         mono_gc_get_heap_size() / 1048576.0,
-        mi.uordblks / 1048576.0, mi.arena / 1048576.0);
+        mi.uordblks / 1048576.0, mi.arena / 1048576.0,
+        mi.fordblks / 1048576.0, mi.keepcost / 1048576.0, mi.ordblks);
 }
 #endif
 

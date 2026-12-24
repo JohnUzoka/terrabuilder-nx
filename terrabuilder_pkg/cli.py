@@ -1085,8 +1085,9 @@ def seed_tmod_input(out: Path, mods: list[str], staged: Path | None, sources: di
     config["launcher_objects"] = launcher_config(profile, launcher, workdir)
     config["extra_ldflags"] = ["-Wl," + ",".join("--wrap=" + w for w in profile_wraps(profile))]
     native = dict(base_config["native"])
-    native["gc_stats"] = profile in ("debug", "profiler")
-    native["frame_stats"] = profile in ("debug", "profiler")
+    # An explicit base value wins, so a measurement run does not need the debug profile's phase timers.
+    native["gc_stats"] = bool(native.get("gc_stats")) or profile in ("debug", "profiler")
+    native["frame_stats"] = bool(native.get("frame_stats")) or profile in ("debug", "profiler")
     native["debug_diagnostics"] = profile in ("debug", "profiler")
     native["profiler"] = profile == "profiler"
     config["native"] = native
