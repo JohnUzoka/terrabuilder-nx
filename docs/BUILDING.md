@@ -170,6 +170,19 @@ Linux `game` folder and a copy of Steam's `Terraria` folder (with `Content/` bes
 `Terraria.exe`) both work; the version comes from `changelog.txt`. Vanilla builds
 still need clean GOG 1.4.5.8 for Linux.
 
+Mod textures of 64 KB or more (decoded) are compressed to BC7 when the packages are
+prepared (`scripts/tmod/texture_compress.py`, loader side NxFix patch 33), a quarter of
+their memory; Fargo's Souls 2.0 needs it to fit the Switch (495 MB of its textures took
+the newlib heap to 95% in hardware runs 10 and 11). A texture whose BC7 result decodes
+below 40 dB PSNR stays uncompressed. The encoder needs three Python packages that the
+`terrabuilder` launcher does not otherwise use; a build stops with the install command
+when they are missing:
+
+```sh
+python3 -m venv ~/.cache/terrabuilder/venv && ~/.cache/terrabuilder/venv/bin/pip install etcpak texture2ddecoder numpy
+PYTHONPATH=. ~/.cache/terrabuilder/venv/bin/python -m terrabuilder_pkg build --target tmodloader --mods FargowiltasSouls
+```
+
 A tModLoader build reads only the toolchain, which must include the optional
 `tmod-runtime` component (the Mono runtime, framework, CoreLib, AOT compiler and
 precompiled CoreLib/framework objects the port was validated with; see
@@ -183,7 +196,7 @@ derived from the game or tModLoader is made on your machine:
 | base | `scripts/tmod/base_romfs.py` (`flat_libs/`, the stock `romfs/`), `scripts/tmod/launcher/native_assets.py` (NACP, icon from the release's logo) | `tmod/base-<key>/` |
 | launcher | `scripts/launcher/build_launcher.py` (3.1) | `launcher-src/<profile>/` |
 | mod sources | catalog and GitHub mods, built in the image | `tmod/packages/<key>/` |
-| prepare | `scripts/tmod/prepare_modset.py`: mod tuning, hook scan, IL and hook lowering | `tmod/<variant>/input/` |
+| prepare | `scripts/tmod/prepare_modset.py`: mod tuning, hook scan, IL and hook lowering, BC7 texture compression | `tmod/<variant>/input/` |
 | compile, link, package | `scripts/tmod/build_tmod_modset_nro.py` in devkitPro's build image | `tmod/<variant>/` |
 | verify | `scripts/tmod/verify_aot_dependencies.py`: AOT dependency MVIDs | `tmod/<variant>/aot-mvid-check.json` |
 

@@ -119,6 +119,30 @@ def extract_tmod_member(path, member):
         return data, dict(info, member=member, member_sha256=hashlib.sha256(data).hexdigest(),
                           member_bytes=length)
 
+
+def iter_tmod_members(path, suffix):
+    """Verify the content hash once, then yield (name, exact uncompressed bytes) for every member
+    whose name ends with `suffix` (extract_tmod_member re-hashes the whole package per call)."""
+    path = Path(path)
+    with path.open('rb') as stream:
+        total = path.stat().st_size
+        entries, data_start, _ = _directory(stream, total)
+        for name, (offset, length, stored) in entries.items():
+            if not name.endswith(suffix):
+                continue
+            stream.seek(data_start + offset)
+            data = _take(stream, stored, total)
+            if length != stored:
+                decoder = zlib.decompressobj(-15)
+                data = decoder.decompress(data, length + 1)
+                if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+                    raise ValueError('Invalid .tmod deflate stream: ' + name)
+            if len(data) != length:
+                raise ValueError('Incorrect .tmod uncompressed member size: ' + name)
+            yield name, data
+
+
+
 def replace_tmod_member(path, member, data, output):
     """Write a new unsigned package, retaining every other member's stored bytes."""
     replace_tmod_members(path, {member: data}, output)
@@ -135,9 +159,9 @@ def replace_tmod_members(path, replacements, output, drop=()):
         for member in list(replacements) + list(dropped):
             if member not in entries:
                 raise KeyError(member)
-        compressor = zlib.compressobj(wbits=-15)
         encoded = {}
         for name, data in replacements.items():
+            compressor = zlib.compressobj(wbits=-15)  # a flushed compressor cannot take another member
             compressed = compressor.compress(data) + compressor.flush()
             encoded[name] = compressed if len(compressed) < len(data) else data
         kept = [name for name in entries if name not in dropped]

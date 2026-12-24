@@ -1018,6 +1018,43 @@ Interpreted code mattered during the autosave instead: `BackupIO` archiving
 allocate call info with `malloc` on every call, which adds to newlib's global
 lock contention (`docs/testing.md`).
 
+## BC7 mod textures (Fargo's Souls 2.0 memory)
+
+Hardware runs 10 and 11 (Souls 2.0 + Fargowiltas, FargoSeeds, FargowiltasMusic, Daybreak) died in
+the world at 95% newlib use: run 10 at a 120 KB `memalign` with 85 MB free in ~20,000 fragments,
+run 11 (heap split 590 -> 620, libnx side 1,870 MB) four minutes into the world at a 7.3 MB
+render-target allocation with the same 85 MB free in ~19,800 fragments. `held_mb=27` showed
+Mesa's slab caches are not the occupant. The packages decode to 529 MB of RGBA8 textures against
+272 MB for the 11-mod set that ran (Souls 1.x had 219 MB of its own; 2.0 has 2,691 images
+decoding to 495 MB, 119 over 1 MB totalling 318 MB), and the newlib peak of the 11-mod run was
+1,496 MB of 1,886 MB.
+
+Measured on every Souls 2.0 texture (2,691, `/tmp/bc7test`, etcpak, error = largest per-channel
+difference after blending): lossless channel reduction and dedupe 495 -> 423 MB; BC7 everything
+124 MB, 47.2 dB, 0.08% of pixels off by more than 8/255; DXT5 the same size at 30.8 dB (6% over 8);
+BC1/BC4 mixes 62-72 MB but 5-68% of pixels off, so pixel art and transparency suffer. BC7 only on
+textures of 64 KB or more leaves 139 MB (3.6x). Packages: 520 MB -> 130 MB of images over the five
+mods (Souls 465 -> 117, Fargowiltas 30 -> 7.4).
+
+Implementation: `scripts/tmod/texture_compress.py` rewrites `.rawimg` members of at least 64 KB
+decoded as version 2 (`<i32 2><i32 w><i32 h><i32 length>` + BC7 blocks of the padded image; the
+texture keeps its real size, so frames, origins and scale are unchanged), unless the decoded BC7
+is below 40 dB PSNR (12 Souls textures, 10 MB: the Moonlord tentacle resprites and a few
+pixel-art sprites). NxFix patch 33 (`TextureFormatPatch.cs`) makes `ImageIO.ReadRaw` accept
+version 2 and `RawImgReader.FromStream` create `new Texture2D(device, w, h, false,
+SurfaceFormat.Bc7EXT)` through `RawImgReader.NxCreate`; version 1 is unchanged. FNA's
+`Texture2D.SetData` passes the whole array length to FNA3D and only checks w*h bytes, so
+dimensions that are not multiples of 4 (302 of the 686 converted Souls textures) need no FNA
+change. The hardware reports OpenGL 4.3 Mesa 20.1 on NV120, which requires
+`ARB_texture_compression_bptc`. No code in tModLoader, ReLogic or the five mods reads asset
+textures back (`GetData` appears only in CaptureCamera's screenshots).
+
+Expected saving, corrected: the 495 MB is every texture in the package, not what is resident (tModLoader
+loads many mod textures only when first requested). Ryujinx run f2p (all five mods, BC7) held 1,483 MB
+of newlib at world entry against 1,577-1,582 MB in hardware runs 10 and 11, about 95 MB less, not
+the 390 MB the package totals suggest. Whether the console gets the same saving is the hardware
+run's question; the emulator is not a measure of the newlib arena.
+
 ## Withdrawn: vanilla-only input paths
 
 The first version listed removing release frame hooks and caching the Switch

@@ -730,6 +730,9 @@ TileTargetSplitPatch.Apply(module, performanceAssembly.MainModule);
 // 32. GC soft limit by mode (GcModePatch.cs, launcher gc_mode.c): raised in play, configured limit on
 //     menus, while loading and during saves.
 GcModePatch.Apply(module);
+// 33. BC7 mod textures (TextureFormatPatch.cs, scripts/tmod/texture_compress.py): version 2 .rawimg
+//     images become Bc7EXT textures, a quarter of the RGBA8 memory; version 1 is read as before.
+TextureFormatPatch.Apply(module, fnaAssembly.MainModule);
 fnaAssembly.MainModule.Mvid = Guid.Empty;
 using (var fnaImage = new MemoryStream())
 {

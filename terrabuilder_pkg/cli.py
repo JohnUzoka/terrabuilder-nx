@@ -641,6 +641,7 @@ def tmod_variant_key(base: Path, mods: list[str], sources: dict[str, dict], prof
         ROOT / "scripts/tmod/build_tmod_modset_nro.py",
         ROOT / "scripts/tmod/prepare_modset.py",
         ROOT / "scripts/tmod/tmod_file.py",
+        ROOT / "scripts/tmod/texture_compress.py",
         ROOT / "scripts/tmod/base_dlls.py",
         TMOD_BASE_MODSET,
     ):

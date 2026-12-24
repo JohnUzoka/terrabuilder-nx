@@ -46,6 +46,11 @@ def main():
                         help='leave TerrariaHooks.dll interpreted (not AOT). Its ~35 MiB of generated '
                              'accessor/delegate code otherwise pushes large mod sets past the ±128 MiB '
                              'CALL26 reach of the AOT method tables; hardware performance is unmeasured.')
+    parser.add_argument('--bc7-min-bytes', type=int, default=64 * 1024,
+                        help='rewrite .rawimg textures of at least this many decoded bytes as BC7 (a quarter of '
+                             'the memory; scripts/tmod/texture_compress.py, NxFix patch 33). 0 keeps RGBA8.')
+    parser.add_argument('--bc7-min-psnr', type=float, default=40.0,
+                        help='a texture whose BC7 result decodes below this PSNR stays RGBA8')
     args = parser.parse_args()
     game = args.game.resolve()
     out = args.out.resolve()
@@ -267,6 +272,15 @@ def main():
         if exact != entry['path'].read_bytes():
             raise ValueError('Final mod/package bytes drifted before AOT: ' + filename)
         shutil.copy2(entry['path'], inputs / filename)
+    textures = {}
+    if args.bc7_min_bytes:
+        from texture_compress import compress_package
+        for name, package in packages.items():
+            textures[name] = compress_package(package['staged'], package['staged'],
+                                              args.bc7_min_bytes, args.bc7_min_psnr)
+            print(f"{name}: {textures[name]['compressed']}/{textures[name]['images']} textures as BC7, "
+                  f"{textures[name]['decoded_bytes_before'] >> 20} MB -> {textures[name]['bc7_bytes_after'] >> 20} MB",
+                  flush=True)
     config.update(mod=args.primary, additional_mods=[name for name in packages if name != args.primary],
                   mod_libraries=libraries, label=args.label)
     for key in ('extra_aot', 'llvm_modules', 'compile_fna'):
@@ -287,6 +301,7 @@ def main():
     receipt = {'variant': out.name, 'base': str(args.base_dir.resolve()), 'config': str(args.config.resolve()),
                'script_sha256': sha(__file__),
                'interpret_hooks': args.interpret_hooks,
+               'bc7_min_bytes': args.bc7_min_bytes, 'bc7_min_psnr': args.bc7_min_psnr, 'textures': textures,
                'game': {'path': str(game), 'sha256': sha(game)},
                'hooks': {'path': str(hooks), 'sha256': sha(hooks)},
                'detour': {'path': str(detour), 'sha256': sha(detour)},
