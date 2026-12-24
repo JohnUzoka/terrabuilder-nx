@@ -19,6 +19,7 @@
     "frame_stats": true,
     "nv_transfermem_mb": 64,
     "repo_nx_input": true,
+    "saltynx_fps": true,
     "real_audio": true
   },
   "llvm_modules": [

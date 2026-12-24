@@ -636,6 +636,7 @@ def tmod_variant_key(base: Path, mods: list[str], sources: dict[str, dict], prof
         ROOT / "scripts/tmod/launcher/gc_trace.h",
         ROOT / "scripts/tmod/launcher/heap_split.c",
         ROOT / "scripts/tmod/launcher/mesa_guard.c",
+        ROOT / "scripts/tmod/launcher/saltynx_fps.c",
         ROOT / "scripts/native/compile_main.sh",
         ROOT / "scripts/tmod/build_tmod_modset_nro.py",
         ROOT / "scripts/tmod/prepare_modset.py",

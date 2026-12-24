@@ -18,7 +18,8 @@ launcher/heap_split.c at that libnx share and enables the 5 s NX_GC memory log; 
 (needs libnx_heap_permille) links launcher/mesa_guard.c, which moves Mesa's nouveau_mm caches onto
 read-only guard pages, logs nouveau_bo_new failures and installs a logging exception handler
 (diagnostic for tmod21-23); "nv_transfermem_mb": N (needs libnx_heap_permille) replaces libnx's
-8 MB nvdrv transfer memory, which tmod21-23 exhausted; "frame_stats": true links
+8 MB nvdrv transfer memory, which tmod21-23 exhausted; "saltynx_fps": true links launcher/saltynx_fps.c: it writes the NX-FPS block SaltyNX overlays read (needs repo_nx_input);
+"frame_stats": true links
 launcher/frame_stats.c (called by nx_input's SDL swap wrapper) for NX_FPS
 and launcher/gc_trace.c for opt-in GC pause and slow-frame attribution.
 frame_stats wraps nouveau_bo_new itself unless mesa_guard does.
@@ -251,7 +252,7 @@ assert all(name.replace('.', '_').isidentifier() for name in modules)
 (NATIVE / 'mono_aot_modules.h').write_text(''.join(
     'REGISTER_AOT_MODULE(mono_aot_module_' + name.replace('.', '_') + '_info);\n' for name in modules))
 native_config = config.get('native', {})
-assert set(native_config) <= {'libnx_heap_permille', 'gc_stats', 'mesa_guard', 'nv_transfermem_mb', 'frame_stats', 'repo_nx_input', 'real_audio', 'debug_diagnostics', 'profiler'}, 'Unknown native key'
+assert set(native_config) <= {'libnx_heap_permille', 'gc_stats', 'mesa_guard', 'nv_transfermem_mb', 'frame_stats', 'repo_nx_input', 'real_audio', 'debug_diagnostics', 'profiler', 'saltynx_fps'}, 'Unknown native key'
 assert native_config.get('repo_nx_input'), 'tModLoader render modes require the repository input/SDL hooks'
 gc_trace = native_config.get('frame_stats', False)
 main_defines = ['-DMONO_NX_EMBEDDED_BCL=1', '-DMONO_NX_FATAL_DIAG=1']
@@ -389,6 +390,8 @@ if native_config.get('repo_nx_input'):
     ]
     if native_config.get('frame_stats'):
         nx_input_flags.append('-DMONO_NX_TMOD_FRAME_STATS=1')
+    if native_config.get('saltynx_fps'):
+        nx_input_flags.append('-DMONO_NX_SALTYNX=1')
     if native_config.get('debug_diagnostics'):
         nx_input_flags.extend(['-DMONO_NX_PHASE_TIMING=1', '-DMONO_NX_GPU_TIMING=1'])
     run(nx_input_flags, 'compile-nx-input', NATIVE)
@@ -404,6 +407,14 @@ if native_config.get('repo_nx_input'):
 # static in sgen-memory-governor.c.obj: the link below uses a copy of the archive with both global.
 run([COMPILE_MAIN, SCRIPTS / 'launcher/gc_mode.c', NATIVE / 'gc_mode.o', SHARED_INCLUDE], 'compile-gc-mode', NATIVE)
 added_objects['gc_mode.o'] = NATIVE / 'gc_mode.o'
+if native_config.get('saltynx_fps'):
+    # SaltyNX's NX-FPS cannot hook this port's presents (Mesa is linked inside the NRO), so the
+    # overlays' FPS/RES rows stay empty. saltynx_fps.c publishes the block itself from nx_input's
+    # SDL_GL_SwapWindow wrapper.
+    assert native_config.get('repo_nx_input'), 'saltynx_fps needs repo_nx_input (the swap wrapper calls it)'
+    run([COMPILE_MAIN, SCRIPTS / 'launcher/saltynx_fps.c', NATIVE / 'saltynx_fps.o', SHARED_INCLUDE],
+        'compile-saltynx-fps', NATIVE)
+    added_objects['saltynx_fps.o'] = NATIVE / 'saltynx_fps.o'
 launcher_config = config['launcher_objects']
 assert set(launcher_config) <= {'manifest', 'extra_objects'}, 'Unknown launcher_objects key'
 launcher_manifest = json.loads(Path(launcher_config['manifest']).read_text())

@@ -232,6 +232,10 @@ extern __typeof__(SDL_GL_DeleteContext) __real_SDL_GL_DeleteContext;
 void mono_nx_frame_stats_swap(SDL_Window *window, bool copied);
 #endif
 
+#if defined(MONO_NX_SALTYNX)
+void mono_nx_saltynx_present(uint32_t width, uint32_t height);
+#endif
+
 static void extra_swap_window(SDL_Window *window, bool copied)
 {
 #if defined(MONO_NX_TMOD_FRAME_STATS)
@@ -478,6 +482,13 @@ void SDLCALL __wrap_SDL_GL_SwapWindow(SDL_Window *window)
         extra_capture(window);
     }
     extra_swap_window(window, false);
+#if defined(MONO_NX_SALTYNX)
+    /* A regular present: the game's own frame, not an extra copy. SaltyNX overlays read the rate and
+     * resolution from a block this port fills in itself (saltynx_fps.c). */
+    int drawable_w = 0, drawable_h = 0;
+    SDL_GL_GetDrawableSize(window, &drawable_w, &drawable_h);
+    mono_nx_saltynx_present((uint32_t)drawable_w, (uint32_t)drawable_h);
+#endif
 }
 
 void SDLCALL __wrap_SDL_GL_DeleteContext(SDL_GLContext context)
