@@ -178,6 +178,29 @@ static void find_overlapping_bos(uintptr_t addr)
     }
 }
 
+// Sum of CPU buffer bytes held by live slabs across every guarded cache (free+used+full
+// lists: a slab lives until mm_free_work drops it, and its nouveau_bo_new buffer with it).
+// created_mb is cumulative; held_mb is what actually occupies the newlib arena right now.
+static unsigned long long held_slab_bytes(void)
+{
+    unsigned long long bytes = 0;
+    for (int c = 0; c < cache_count; ++c) {
+        struct nouveau_mman_view *m = (struct nouveau_mman_view *)caches[c].page;
+        for (int b = 0; b < MM_NUM_BUCKETS; ++b) {
+            struct list_head *heads[3] = { &m->bucket[b].free, &m->bucket[b].used, &m->bucket[b].full };
+            for (int h = 0; h < 3; ++h) {
+                int guard = 0;
+                for (struct list_head *n = heads[h]->next; n != heads[h] && heap_pointer(n) && guard < 100000; n = n->next, ++guard) {
+                    struct mm_slab_view *s = (struct mm_slab_view *)n;
+                    if (heap_pointer(s->bo))
+                        bytes += s->bo->size;
+                }
+            }
+        }
+    }
+    return bytes;
+}
+
 static void flush_log(void) { fflush(NULL); }
 
 static void check_canaries(const char *where)
@@ -283,14 +306,15 @@ int __wrap_nouveau_bo_new(struct nouveau_device *dev, uint32_t flags, uint32_t a
         ++bo_created;
         bo_bytes_created += size;
         if ((bo_created & 4095) == 0)
-            guard_log("NX_BO created=%lu created_mb=%llu failed=%lu", bo_created, bo_bytes_created >> 20, bo_failed);
+            guard_log("NX_BO created=%lu created_mb=%llu held_mb=%llu failed=%lu", bo_created,
+                bo_bytes_created >> 20, held_slab_bytes() >> 20, bo_failed);
     } else {
         struct mallinfo mi = mallinfo();
         ++bo_failed;
-        guard_log("NX_BO FAILED rc=%d (%s, result 0x%x) size=0x%llx align=0x%x flags=0x%x after created=%lu created_mb=%llu malloc_used_mb=%zu arena_mb=%zu",
+        guard_log("NX_BO FAILED rc=%d (%s, result 0x%x) size=0x%llx align=0x%x flags=0x%x after created=%lu created_mb=%llu held_mb=%llu malloc_used_mb=%zu arena_mb=%zu",
             rc, rc == -12 ? "ENOMEM from calloc/memalign" : "nvMapCreate/nvAddressSpaceMap", (unsigned)-rc,
             (unsigned long long)size, align, flags, bo_created, bo_bytes_created >> 20,
-            (size_t)mi.uordblks >> 20, (size_t)mi.arena >> 20);
+            held_slab_bytes() >> 20, (size_t)mi.uordblks >> 20, (size_t)mi.arena >> 20);
         flush_log();
     }
     GUARD_UNLOCK();
