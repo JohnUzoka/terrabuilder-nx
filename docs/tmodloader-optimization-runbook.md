@@ -868,6 +868,49 @@ filter remain in the tree but only document intent. Shrinking the generated
 code (fewer hook accessor wrappers, or LLVM with `-O2`-style size settings) is
 the prerequisite for ever compiling it.
 
+IL edit size is not the 2.0 regression either (measured 2026-12-25, Mono.Cecil
+diff of all 53 edited methods vs the base assembly): total body growth is
++1,050 B over 388,624 B (x1.0027); no HOT method grows more than 1.06x, and
+`Main.DoDraw` shrank. What the edits insert is dispatch: 101 added cross-
+assembly `TerrariaHooks.LoweredILSlots::Invoke_Slot_*` call sites (80 distinct
+slots) inside per-tile and per-entity loops. The inserted `TileWalkProfile`
+probe pairs cost nothing when disabled (`_NXPerfTileOpStart` returns 0 behind
+one static bool; the 2026-12-25 profiles show no probe self time).
+
+Where the Fargo 2.0 frame goes (2026-12-25; runs 13 and 14, 63,470 and 6,608
+busy game-thread samples; every sample charged once, to the first matching
+cause among its innermost managed frames; the two runs agree within 1.3
+points): Souls code 13-14%; vanilla NPC/projectile/dust/gore/item/player
+updates 13%; Daybreak's `On_TileDrawing.GetTileDrawData` hook 11-12%;
+`Item.SetDefaults` storms 9-10%; vanilla tile, wall, liquid drawing and
+lighting 8-9%; Fargowiltas code 5%; FNA submission 4%; about 34% spread
+thinly. Two of these are specific and new with 2.0:
+
+- **Daybreak's per-tile hook.** Daybreak (`DaybreakTileSets.Load`) adds an
+  `On_` hook to `GetTileDrawData`, which runs for every drawn tile and takes
+  16 parameters (12 by reference). About half of its samples are in Mono's
+  interpreter, entered directly from `GetTileDrawData`, although Daybreak's
+  handler is AOT-compiled (only its five compatibility methods failed). The
+  likely cause, not yet proven, is an interpreted `Invoke` on a hook delegate
+  type from `TerrariaHooks.dll`.
+- **Item creation through reflection.** `Item.SetDefaults` creates every
+  `GlobalItem` instance through `GlobalType.NewInstance` ->
+  `RuntimeType.CreateInstanceMono`, and part of that construction runs in the
+  interpreter. 71% of those samples come from Fargowiltas'
+  `PotionBagSystem.TryApplyBuff` and 25% from Daybreak's
+  `ItemDataProviderImpl.NewInstance`: items are created every tick, even when
+  the player is idle.
+
+Do not read these from "a mod frame anywhere on the scanned stack". That count
+gives 58.5% and ranks Souls' `MasoCall.GetCallCommands`, a load-time iterator,
+first; the stale-return trap described under run 44 again.
+
+This build updates at a fixed 60 Hz and draws at most once per two updates,
+so a drawn frame holds two or more updates. Per-frame milliseconds are not
+comparable with the 1.x runs, which drew about once per update. The update
+rate of these sessions was not logged (`NX_PHASE` is not wired for
+tModLoader).
+
 The Fargo's Souls set registers 52 method hooks, 2 IL edits (applied at build
 time), and 4 runtime detours (`inventory-2.json`). Hooks that run every frame
 or per entity:
