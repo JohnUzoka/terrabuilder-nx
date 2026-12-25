@@ -907,9 +907,20 @@ first; the stale-return trap described under run 44 again.
 
 This build updates at a fixed 60 Hz and draws at most once per two updates,
 so a drawn frame holds two or more updates. Per-frame milliseconds are not
-comparable with the 1.x runs, which drew about once per update. The update
-rate of these sessions was not logged (`NX_PHASE` is not wired for
-tModLoader).
+comparable with the 1.x runs, which drew about once per update. The user
+reported normal game speed in these sessions (choppy, not slow motion), so
+updates held 60 per second. With the game thread busy 98-99.5% of the time,
+60 x update + fps x draw = busy time per second. Splitting samples by their
+outermost Update or Draw frame (2% unclassified) gives one update about
+9.2 ms and one draw 36-39 ms; the two runs agree, and the totals come to
+978-995 ms per second. Updates take 550 ms of every second before anything
+is drawn: 1 ms saved per update frees 60 ms per second, 1 ms saved per draw
+only 12. The copied second present (`render_fps=30`, `extra_present=true`)
+never fired (`copied=0`): it needs a frame to finish early. Projected from
+the same samples, removing Daybreak's tile hook gives 15-16 fps, removing the
+item-creation storm 15 fps, and removing both 19-20 fps. Reaching the 30 fps
+cap would need 60U + 30D <= 1000 ms, for example a 17 ms draw at a 7.8 ms
+update.
 
 The Fargo's Souls set registers 52 method hooks, 2 IL edits (applied at build
 time), and 4 runtime detours (`inventory-2.json`). Hooks that run every frame
