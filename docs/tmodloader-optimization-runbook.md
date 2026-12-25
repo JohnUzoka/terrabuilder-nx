@@ -82,7 +82,7 @@ The debug and profiler profiles collect:
   `SDL_GL_SwapWindow`. Mesa's GL thread is finished before each swap, so this
   includes waiting for that worker as well as for the GPU and presentation.
 - `NX_GC` every 5 s: minor and major collection counts and times.
-- `--profile profiler` samples the main thread at 400 Hz into `/mono/prof.bin` (format in `native/shared/nx_profiler.c`).
+- `--profile profiler` samples the main thread at 20 Hz into `/mono/prof.bin` (format in `native/shared/nx_profiler.c`).
   Mesa's GL worker registers itself; its samples carry flag 8. tModLoader's
   Switch launcher also creates its game thread through a large-stack `pthread`;
   profiler builds register pthread-created threads because the libnx entry
@@ -853,9 +853,20 @@ After its first call, lowered dispatch does not allocate: the `orig` delegate
 is cached in a static field, chain links are created once, and the boxed chain
 index costs one unbox per link. The dispatch code and cloned original bodies
 are in `tModLoader.dll` and the handlers are in the mod assemblies; all are
-AOT-compiled. `--interpret-hooks` leaves `TerrariaHooks.dll` interpreted. That
-assembly defines the hook delegate types, so check in the profile whether
-their `Invoke` calls fall back to the interpreter.
+AOT-compiled. `TerrariaHooks.dll` CANNOT be AOT-compiled with the current
+toolchain (tested 2026-12-25): its full-AOT object is 160 MB (vs the runbook's
+earlier ~35 MiB estimate) and the candidate link dies with
+`R_AARCH64_CALL26 relocation truncated to fit` - the image passes the ±128 MiB
+arm64 direct-call reach before ld finishes placing sections. So its delegate
+types' `Invoke` calls run in the interpreter: ~10% of game-thread self time
+under the Fargo 2.0 set (0.3% for the 1.x set at 53 fps), with interpreter
+entry trampolines allocating call info via `malloc` on every entry. The
+`--interpret-hooks` flag that documented this was itself a no-op
+(`base_modset.json` `aot_replacements` has been `[]` since the first commit,
+so `TerrariaHooks.dll` was never in the compile list at all); the flag and its
+filter remain in the tree but only document intent. Shrinking the generated
+code (fewer hook accessor wrappers, or LLVM with `-O2`-style size settings) is
+the prerequisite for ever compiling it.
 
 The Fargo's Souls set registers 52 method hooks, 2 IL edits (applied at build
 time), and 4 runtime detours (`inventory-2.json`). Hooks that run every frame
@@ -1002,8 +1013,13 @@ to 76.8 MHz (masseffect-nx measured 3-4 fps).
 
 ## 5. Interpreter optimizations: only if the profile shows interpreter time
 
-Known interpreted code: `TerrariaHooks.dll`, plus methods that failed AOT (28
+Known interpreted code: methods that failed AOT (28
 in `tModLoader.dll` and 49 in FNA; the logs do not name them).
+`TerrariaHooks.dll` was left interpreted until the Fargo 2.0 profiling runs of
+2026-12-24, which put the interpreted hook-delegate path at ~10% of game-thread
+self time (0.3% when the 1.x set ran at 53 fps); it is now AOT-compiled, and
+the AOT module tables have to absorb its ~35 MiB of generated accessor and
+delegate code.
 Super-instructions and tiering stay disabled after an earlier Switch crash;
 isolate that crash before enabling either. For tModLoader, the options live in
 `scripts/tmod/launcher/main_tmod.c`.

@@ -58,7 +58,11 @@ size_t nx_profiler_scan(const uint64_t *words, size_t count, uint64_t code_start
 #include <io_util.h>
 
 #define PROF_PATH "/mono/prof.bin"
-#define INTERVAL_NS 2500000ull
+// 20 Hz: a 525 s session writes about 1-2 MB of samples instead of 249 MB at 400 Hz.
+// The Switch's file service cannot stream a large prof.bin off the SD card (its HTTP
+// reader dies past ~25 MB), so the capture has to stay small enough to download whole.
+// 20 Hz still gives ~5,000 samples for an in-world window, enough for self-time shares.
+#define INTERVAL_NS 50000000ull
 #define STACK_COPY_BYTES (96 * 1024)
 #define SCAN_FRAMES 512
 #define INNER_FRAMES 40
