@@ -859,7 +859,7 @@ earlier ~35 MiB estimate) and the candidate link dies with
 `R_AARCH64_CALL26 relocation truncated to fit` - the image passes the ±128 MiB
 arm64 direct-call reach before ld finishes placing sections. So its delegate
 types' `Invoke` calls run in the interpreter: ~10% of game-thread self time
-under the Fargo 2.0 set (0.3% for the 1.x set at 53 fps), with interpreter
+under the Fargo 2.0 set (0.3% in the 2026-11-30 Souls 1.x profile below), with interpreter
 entry trampolines allocating call info via `malloc` on every entry. The
 `--interpret-hooks` flag that documented this was itself a no-op
 (`base_modset.json` `aot_replacements` has been `[]` since the first commit,
@@ -1015,11 +1015,13 @@ to 76.8 MHz (masseffect-nx measured 3-4 fps).
 
 Known interpreted code: methods that failed AOT (28
 in `tModLoader.dll` and 49 in FNA; the logs do not name them).
-`TerrariaHooks.dll` was left interpreted until the Fargo 2.0 profiling runs of
-2026-12-24, which put the interpreted hook-delegate path at ~10% of game-thread
-self time (0.3% when the 1.x set ran at 53 fps); it is now AOT-compiled, and
-the AOT module tables have to absorb its ~35 MiB of generated accessor and
-delegate code.
+`TerrariaHooks.dll` is interpreted in every build: it cannot be AOT-compiled
+(see section 2: 160 MB object, `R_AARCH64_CALL26` overflow at link). In the
+Fargo 2.0 runs the interpreter took 11% of busy game-thread samples. Its
+entries came from `TileDrawing.GetTileDrawData` (46-51%, Daybreak's hook),
+`RuntimeType.CreateInstanceMono` (14-16%, global-instance creation),
+`PlayerDrawHelper.SetShaderForData` (3-8%) and Daybreak's `ToDictionary`
+(6-7%).
 Super-instructions and tiering stay disabled after an earlier Switch crash;
 isolate that crash before enabling either. For tModLoader, the options live in
 `scripts/tmod/launcher/main_tmod.c`.
