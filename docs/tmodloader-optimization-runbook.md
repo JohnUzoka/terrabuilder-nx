@@ -853,20 +853,50 @@ After its first call, lowered dispatch does not allocate: the `orig` delegate
 is cached in a static field, chain links are created once, and the boxed chain
 index costs one unbox per link. The dispatch code and cloned original bodies
 are in `tModLoader.dll` and the handlers are in the mod assemblies; all are
-AOT-compiled. `TerrariaHooks.dll` CANNOT be AOT-compiled with the current
-toolchain (tested 2026-12-25): its full-AOT object is 160 MB (vs the runbook's
-earlier ~35 MiB estimate) and the candidate link dies with
-`R_AARCH64_CALL26 relocation truncated to fit` - the image passes the ±128 MiB
-arm64 direct-call reach before ld finishes placing sections. So its delegate
-types' `Invoke` calls run in the interpreter: ~10% of game-thread self time
-under the Fargo 2.0 set (0.3% in the 2026-11-30 Souls 1.x profile below), with interpreter
-entry trampolines allocating call info via `malloc` on every entry. The
-`--interpret-hooks` flag that documented this was itself a no-op
-(`base_modset.json` `aot_replacements` has been `[]` since the first commit,
-so `TerrariaHooks.dll` was never in the compile list at all); the flag and its
-filter remain in the tree but only document intent. Shrinking the generated
-code (fewer hook accessor wrappers, or LLVM with `-O2`-style size settings) is
-the prerequisite for ever compiling it.
+AOT-compiled. `TerrariaHooks.dll` was never in the compile list at all (the
+`--interpret-hooks` flag that documented this was itself a no-op:
+`base_modset.json` `aot_replacements` has been `[]` since the first commit),
+and a first full-AOT attempt failed: the object is 160 MB and the candidate
+link dies with `R_AARCH64_CALL26 relocation truncated to fit` - the image
+passes the ±128 MiB arm64 direct-call reach before ld finishes placing
+sections (build 30, 2026-12-25). So its delegate types' `Invoke` calls run in
+the interpreter (the ELF holds 150 AOT `LoweredILSlots.Invoke_Slot_*`
+wrappers - those live in `tModLoader.dll` - but zero compiled hook-delegate
+symbols), with interpreter entry trampolines allocating call info via
+`malloc` on every entry.
+
+That interpreter time IS the hook plumbing, proven on raw chains (2026-12-25,
+third pass): at 300.1 s, >=5 unbroken chains run `mono_interp_exec_method` ->
+`interp_entry_from_trampoline` -> a `wrapper_other_object___interp_lmf`
+wrapper -> `native_to_interp_trampoline` -> the AOT
+`TileDrawing.GetTileDrawData` -> AOT `DrawSingleTile`, i.e. the hook-chain
+delegate `Invoke` of the uncompiled `TerrariaHooks.dll` executes interpreted
+once per drawn tile. Daybreak's own code is innocent: its handler self-
+executes 0.5-0.6%, and `GetTileDrawData` sits on 19-21% of fresh-anchored
+game-thread stacks, 57-61% of that subtree innermost-interpreted. The earlier
+self-correction ("interpreted frames are value-type generic instantiations -
+Daybreak LINQ, `Enum.GetEnumInfo`, `MethodBaseInvoker`") described the hot
+*methods* correctly but the mechanism wrong: those instantiations are
+reached through the interpreted plumbing, mostly below the tile-drawing hook
+chain. Retail Switch has no JIT, so `MONO_AOT_MODE_INTERP` is mandatory and
+those instantiations have nowhere else to go. The fix is port-side:
+`hook_trim` (scripts/tmod/hook_trim) deletes the generated hook groups this build
+never registers - demand is the inventory's on_hooks (which key nested-class
+holders like `On_ItemDropRules.Conditions/FrostMoonDropGatingChance`), direct
+hook_/orig_/add_/remove_/Hook_ references from the lowered tModLoader and the
+mod DLLs, and the assembly's own Lowered detour factories; same-family plumbing
+links never demand. 223 of ~25.7k groups survive (0.75 MB instead of 9.7 MB,
+5.4k instead of 154k methods; DANGLING = 0 by a final token scan, and
+`LoweredHookRegistry::ClearModHooks` only names lowered groups, so its call
+sites survive). The link constraint is the image's ±128 MiB CALL26 reach:
+build 28's first `.data.rel.ro` table (Daybreak, first AOT object) sat 125.3 MB
+from its `.text` targets, leaving ~9 MB of image headroom. Object ladder
+(`.text` / total): untrimmed ~127 MB / 160 MB (build 30, ld died) > whole
+family 12.3 MB / 55 MB (build 33, Daybreak tables 136.0 MB > cap) > group
+without nested holders 7.4 MB / 20 MB (predicted marginal) > owner/group trim
+1.9 MB / 7.7 MB (build 35, PASS with ~7 MB to spare). `prepare_modset.py`
+puts `TerrariaHooks.dll` in `aot_replacements` whenever trimming is on;
+`--interpret-hooks` opts out of both.
 
 IL edit size is not the 2.0 regression either (measured 2026-12-25, Mono.Cecil
 diff of all 53 edited methods vs the base assembly): total body growth is
@@ -877,33 +907,35 @@ slots) inside per-tile and per-entity loops. The inserted `TileWalkProfile`
 probe pairs cost nothing when disabled (`_NXPerfTileOpStart` returns 0 behind
 one static bool; the 2026-12-25 profiles show no probe self time).
 
-Where the Fargo 2.0 frame goes (2026-12-25; runs 13 and 14, 63,470 and 6,608
-busy game-thread samples; every sample charged once, to the first matching
-cause among its innermost managed frames; the two runs agree within 1.3
-points): Souls code 13-14%; vanilla NPC/projectile/dust/gore/item/player
-updates 13%; Daybreak's `On_TileDrawing.GetTileDrawData` hook 11-12%;
-`Item.SetDefaults` storms 9-10%; vanilla tile, wall, liquid drawing and
-lighting 8-9%; Fargowiltas code 5%; FNA submission 4%; about 34% spread
-thinly. Two of these are specific and new with 2.0:
+Where the Fargo 2.0 frame goes (revised 2026-12-25, second pass; runs 13
+and 14, 63,470 and 6,608 busy game-thread samples). The first pass of this
+section attributed 11-12% to Daybreak's `On_TileDrawing.GetTileDrawData`
+hook and 9-10% to `Item.SetDefaults` storms. Both numbers were wrong: they
+came from inclusive windows over scanned chains, and the same stale-return
+trap as run 44. Gated to samples with a live `DoUpdate`/`DoDraw` anchor in
+the chain, Daybreak hook code appears on 0.0% of stacks (its self time is
+0.5-0.6%), and `Item.SetDefaults` inclusive falls to 0.3% with ~1-2% self
+via `GlobalType.NewInstance`. The corrected charge-once innermost split,
+stable across both runs:
 
-- **Daybreak's per-tile hook.** Daybreak (`DaybreakTileSets.Load`) adds an
-  `On_` hook to `GetTileDrawData`, which runs for every drawn tile and takes
-  16 parameters (12 by reference). About half of its samples are in Mono's
-  interpreter, entered directly from `GetTileDrawData`, although Daybreak's
-  handler is AOT-compiled (only its five compatibility methods failed). The
-  likely cause, not yet proven, is an interpreted `Invoke` on a hook delegate
-  type from `TerrariaHooks.dll`.
-- **Item creation through reflection.** `Item.SetDefaults` creates every
-  `GlobalItem` instance through `GlobalType.NewInstance` ->
-  `RuntimeType.CreateInstanceMono`, and part of that construction runs in the
-  interpreter. 71% of those samples come from Fargowiltas'
-  `PotionBagSystem.TryApplyBuff` and 25% from Daybreak's
-  `ItemDataProviderImpl.NewInstance`: items are created every tick, even when
-  the player is idle.
+| Bucket | run 13 | run 14 |
+| --- | --- | --- |
+| tModLoader vanilla game code (self) | 33% | 35% |
+| Mono interpreter (self, incl. entry trampolines) | 11% | 11% |
+| runtime glue (IMT/delegate/TLS/arg marshalling/AOT wrappers) | 23% | 24% |
+| LINQ + collections | 5% | 5% |
+| GC, alloc, memcpy | 4% | 3% |
+| tML loader machinery (GlobalLoaderUtils/GlobalHookList/GetInstance) | 4% | 3% |
+| mod code (Souls 3-4.5%, Fargowiltas 2%, Daybreak 0.5%) | 7% | 7% |
+| reflection | 1.7% | 1.5% |
+| FNA submit + syscalls | 5% | 5% |
 
-Do not read these from "a mod frame anywhere on the scanned stack". That count
-gives 58.5% and ranks Souls' `MasoCall.GetCallCommands`, a load-time iterator,
-first; the stale-return trap described under run 44 again.
+What 2.0 adds over the 1.x set is not a mod's own code (mods self-execute
+for only ~7%; in the 1.x run 44 profile Souls 1.x self-executed ~0.5% at a
+higher frame rate): it is the interpreter tax (11% vs 0.7%) and the call
+machinery around it (glue, marshalling, LINQ iterators, reflection),
+together about 20 percentage points of game-thread time - about 3 ms of
+each 60 Hz update, which matches the 9.3 vs ~5 ms update delta.
 
 This build updates at a fixed 60 Hz and draws at most once per two updates,
 so a drawn frame holds two or more updates. Per-frame milliseconds are not
@@ -916,11 +948,14 @@ outermost Update or Draw frame (2% unclassified) gives one update about
 978-995 ms per second. Updates take 550 ms of every second before anything
 is drawn: 1 ms saved per update frees 60 ms per second, 1 ms saved per draw
 only 12. The copied second present (`render_fps=30`, `extra_present=true`)
-never fired (`copied=0`): it needs a frame to finish early. Projected from
-the same samples, removing Daybreak's tile hook gives 15-16 fps, removing the
-item-creation storm 15 fps, and removing both 19-20 fps. Reaching the 30 fps
-cap would need 60U + 30D <= 1000 ms, for example a 17 ms draw at a 7.8 ms
-update.
+never fired (`copied=0`): it needs a frame to finish early. An earlier
+projection on these samples - 15-16 fps without the Daybreak tile hook, 15
+without the item-creation storm, 19-20 without both - is retracted: those
+windows sit on the stale-return inclusive counts above, and the storms were
+0.3%. What the samples do bound: deleting every interpreter, glue, and GC
+sample outright still leaves only 18.4-19.4 fps, because the compiled code
+around them is not free. Reaching the 30 fps cap would need 60U + 30D <=
+1000 ms, for example a 17 ms draw at a 7.8 ms update.
 
 The Fargo's Souls set registers 52 method hooks, 2 IL edits (applied at build
 time), and 4 runtime detours (`inventory-2.json`). Hooks that run every frame

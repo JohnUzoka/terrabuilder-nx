@@ -1049,7 +1049,7 @@ def seed_tmod_input(out: Path, mods: list[str], staged: Path | None, sources: di
              "--base-dir", str(base), "--release", str(release), "--config", str(TMOD_BASE_MODSET),
              "--tmod-runtime", str(runtime), "--dotnet", str(tc.path("dotnet") / "dotnet"),
              "--cecil", str(tc.path("cecil") / "Mono.Cecil.dll"), "--tools", str(workdir / "tools"),
-             "--game", str(dlls / "tModLoader.dll"), "--interpret-hooks"])
+             "--game", str(dlls / "tModLoader.dll")])
         config = json.loads((inputs / "modset.json").read_text())
         for mod_name in packaged:
             llvm_modules.add(mod_name + ".dll")

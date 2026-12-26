@@ -44,6 +44,7 @@ TOOLS = {
     "mod_tuning": ("scripts/tmod/mod_tuning", "ModTuning.csproj", "ModTuning.dll"),
     "il_lowering": ("scripts/tmod/il_lowering", "IlLowering.csproj", "IlLowering.dll"),
     "offline_hooks": ("scripts/tmod/offline_hooks", "Patcher.csproj", "Patcher.dll"),
+    "hook_trim": ("scripts/tmod/hook_trim", "hook_trim.csproj", "hook_trim.dll"),
 }
 # The tools build_base_dlls runs.
 CHAIN_TOOLS = ("patcher", "patcher_cctor", "patcher_autoload", "patcher_title", "patcher_monolaunch", "patcher_fna",

@@ -43,9 +43,10 @@ def main():
     parser.add_argument('--game', type=Path, required=True,
                         help='NX/save-patched tModLoader.dll before any offline hook lowering')
     parser.add_argument('--interpret-hooks', action='store_true',
-                        help='leave TerrariaHooks.dll interpreted (not AOT). Its ~35 MiB of generated '
-                             'accessor/delegate code otherwise pushes large mod sets past the ±128 MiB '
-                             'CALL26 reach of the AOT method tables; hardware performance is unmeasured.')
+                        help='leave TerrariaHooks.dll fully interpreted: skip the hook-trim removal of '
+                             'unregistered On_/IL_ hook groups and keep the assembly out of the AOT list. '
+                             'Without this flag the groups are removed and the assembly is compiled '
+                             '(untrimmed, its plumbing overflows the ±128 MiB arm64 CALL26 reach).')
     parser.add_argument('--bc7-min-bytes', type=int, default=64 * 1024,
                         help='rewrite .rawimg textures of at least this many decoded bytes as BC7 (a quarter of '
                              'the memory; scripts/tmod/texture_compress.py, NxFix patch 33). 0 keeps RGBA8.')
@@ -167,7 +168,8 @@ def main():
             raise RuntimeError(f'{label} failed ({result.returncode}); see {logs / (label + ".log")}')
         print('PASS ' + label, flush=True)
 
-    projects = {'scan': 'hook_scan', 'tune': 'mod_tuning', 'il': 'il_lowering', 'on': 'offline_hooks'}
+    projects = {'scan': 'hook_scan', 'tune': 'mod_tuning', 'il': 'il_lowering', 'on': 'offline_hooks',
+                'trim': 'hook_trim'}
     tools = {name: build_tool(project, dotnet=dotnet, cecil=args.cecil.resolve(), tools=args.tools.resolve(),
                               release=release)
              for name, project in projects.items()}
@@ -267,6 +269,21 @@ def main():
          '--detour-in', il_output / 'MonoMod.RuntimeDetour.dll', '--ref-dir', release,
          '--ref-dir', stock_romfs, '--ref-dir', flat_libs],
         'lower-on-hooks')
+    # Remove the generated On_/IL_ hook groups this mod set never registers, so
+    # TerrariaHooks.dll can be AOT-compiled at all: the full assembly's 12+ MB of
+    # compiled plumbing overflows the arm64 CALL26 reach the image already uses up
+    # (see runbook builds 30/33).
+    hooks_trimmed = None
+    if not args.interpret_hooks:
+        hooks_trimmed = out / 'hook-trim' / 'TerrariaHooks.dll'
+        hooks_trimmed.parent.mkdir(parents=True, exist_ok=True)
+        run([dotnet, tools['trim'], combined / 'TerrariaHooks.dll', hooks_trimmed,
+             '--ref', combined / 'tModLoader.dll', '--ref', combined / 'MonoMod.RuntimeDetour.dll',
+             *sum([['--ref', entry['path']] for entry in modules.values()], []),
+             '--inventory', inventory],
+            'hook-trim')
+        config['aot_replacements'] = list(dict.fromkeys(
+            config.get('aot_replacements', []) + ['TerrariaHooks.dll']))
     for filename, entry in modules.items():
         exact, _ = extract_tmod_member(packages[entry['owner']]['staged'], entry['member'])
         if exact != entry['path'].read_bytes():
@@ -293,14 +310,21 @@ def main():
     if not replacements['MonoMod.RuntimeDetour.dll']:
         raise ValueError('No runtime detour payload copies in the baseline')
     for filename in replacements:
-        # The patched System.Reflection.Metadata comes from tmod-runtime; the others are lowered here.
-        source = combined / filename if filename != 'System.Reflection.Metadata.dll' else args.tmod_runtime / filename
+        # The patched System.Reflection.Metadata comes from tmod-runtime; the others
+        # are lowered here, and TerrariaHooks.dll is additionally plumbing-stubbed.
+        if filename == 'System.Reflection.Metadata.dll':
+            source = args.tmod_runtime / filename
+        elif filename == 'TerrariaHooks.dll' and hooks_trimmed is not None:
+            source = hooks_trimmed
+        else:
+            source = combined / filename
         shutil.copy2(source, inputs / filename)
     shutil.copy2(combined / 'tModLoader.dll', inputs / 'tModLoader.dll')
     (inputs / 'modset.json').write_text(json.dumps(config, indent=2) + '\n')
     receipt = {'variant': out.name, 'base': str(args.base_dir.resolve()), 'config': str(args.config.resolve()),
                'script_sha256': sha(__file__),
                'interpret_hooks': args.interpret_hooks,
+               'hooks_trimmed': str(hooks_trimmed) if hooks_trimmed else None,
                'bc7_min_bytes': args.bc7_min_bytes, 'bc7_min_psnr': args.bc7_min_psnr, 'textures': textures,
                'game': {'path': str(game), 'sha256': sha(game)},
                'hooks': {'path': str(hooks), 'sha256': sha(hooks)},
