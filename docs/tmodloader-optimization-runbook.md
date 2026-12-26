@@ -889,14 +889,17 @@ links never demand. 223 of ~25.7k groups survive (0.75 MB instead of 9.7 MB,
 5.4k instead of 154k methods; DANGLING = 0 by a final token scan, and
 `LoweredHookRegistry::ClearModHooks` only names lowered groups, so its call
 sites survive). The link constraint is the image's ±128 MiB CALL26 reach:
-build 28's first `.data.rel.ro` table (Daybreak, first AOT object) sat 125.3 MB
-from its `.text` targets, leaving ~9 MB of image headroom. Object ladder
-(`.text` / total): untrimmed ~127 MB / 160 MB (build 30, ld died) > whole
-family 12.3 MB / 55 MB (build 33, Daybreak tables 136.0 MB > cap) > group
-without nested holders 7.4 MB / 20 MB (predicted marginal) > owner/group trim
-1.9 MB / 7.7 MB (build 35, PASS with ~7 MB to spare). `prepare_modset.py`
-puts `TerrariaHooks.dll` in `aot_replacements` whenever trimming is on;
-`--interpret-hooks` opts out of both.
+in build 28's map the first `.data.rel.ro` table (Daybreak, the first AOT
+object) sat 125.0 MB above its `.text` targets, leaving only ~3 MB of image
+headroom. Object ladder (`object .text` / total): untrimmed 127 MB / 160 MB
+(build 30, ld died) > whole family 12.3 MB / 55 MB (build 33, tables land
+136.0 MB, 8.0 MB over cap) > group trim without nested holders 7.4 MB /
+20 MB (predicted 4.4 MB over cap; not linked) > owner/group trim 1.9 MB /
+7.7 MB (build 35 PASS: tables at 126.8 MB, 1.2 MB under cap). Any future
+mod-set growth of ~1 MB+ of `.text` needs more trimming, section-order
+changes in the linker script, or `-mlong-call`-style veneers.
+`prepare_modset.py` puts `TerrariaHooks.dll` in `aot_replacements` whenever
+trimming is on; `--interpret-hooks` opts out of both.
 
 IL edit size is not the 2.0 regression either (measured 2026-12-25, Mono.Cecil
 diff of all 53 edited methods vs the base assembly): total body growth is
