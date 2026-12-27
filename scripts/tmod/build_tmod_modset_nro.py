@@ -465,7 +465,15 @@ for sidecar in sidecars:
     # Each sidecar directly follows its module object; the verifier maps tables by name order.
     owner = str(AOT / sidecar.name.replace('-llvm.o', '.o'))
     aot_objects.insert(aot_objects.index(owner) + 1, str(sidecar))
-libraries[index:index + 1] = aot_objects
+# ld lays out .text in first-encounter order and keeps ONE output .text, so anything
+# between the first AOT object and its method table costs CALL26 reach: in build 37 the
+# archives' ~11 MB (libEGL, monosgen, ICU, SDL2, codecs) sat in that span and left 1.24 MB
+# of slack. Listing the archives before the AOT objects moves their code out of the span
+# (~11 MB slack); the archives are repeated after them so symbols only the AOT objects
+# demand (system native shims, ICU members) still resolve - the repeat pass pulls only
+# members the first pass missed, a fraction of the size.
+libraries.pop(index)
+libraries = libraries + aot_objects + libraries
 candidate = NATIVE / 'candidate'
 candidate.mkdir()
 for path in config.get('native_library_paths', []):

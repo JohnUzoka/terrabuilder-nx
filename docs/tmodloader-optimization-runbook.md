@@ -905,9 +905,17 @@ headroom. Object ladder (`object .text` / total): untrimmed 127 MB / 160 MB
 (build 30, ld died) > whole family 12.3 MB / 55 MB (build 33, tables land
 136.0 MB, 8.0 MB over cap) > group trim without nested holders 7.4 MB /
 20 MB (predicted 4.4 MB over cap; not linked) > owner/group trim 1.9 MB /
-7.7 MB (build 35 PASS: tables at 126.8 MB, 1.2 MB under cap). Any future
-mod-set growth of ~1 MB+ of `.text` needs more trimming, section-order
-changes in the linker script, or `-mlong-call`-style veneers.
+7.7 MB (build 35 PASS: tables at 126.8 MB, 1.2 MB under cap). The native
+archives (libEGL, monosgen, ICU, SDL2, codecs, ~11 MB) were linked before the
+AOT objects but ld laid out `.text` in first-encounter order with ONE output
+`.text`, so their code landed between the AOT `.text` and the method tables and
+was inside every table's span. `build_tmod_modset_nro.py` now lists the AOT
+objects LAST on the link line (the archives' code moves out of the span; the
+archives repeat after them so AOT-demanded members still resolve): an offline
+relink of build 37's objects with the new order took Daybreak's span from
+126.76 MB (slack 1.24 MB) to 116.07 MB (slack 11.93 MB) with identical
+sections. Future mod-set growth now has ~11 MB before it needs more trimming
+or `-mlong-call`-style veneers.
 `prepare_modset.py` puts `TerrariaHooks.dll` in `aot_replacements` whenever
 trimming is on; `--interpret-hooks` opts out of both.
 
