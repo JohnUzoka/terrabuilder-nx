@@ -217,7 +217,12 @@ void Prune(TypeDefinition ownerType)
         foreach (var n in ownerType.NestedTypes.Where(t => (t.Name.StartsWith("orig_") || t.Name.StartsWith("hook_")) && t.Name[5..] == s).ToList())
         {
             // Shell stays (typedef row must keep its stock number for raw tokens baked
-            // into other assemblies); every method goes.
+            // into other assemblies); every method goes. A methodless delegate shell
+            // segfaults mono-aot-cross, so the shell stops being delegate-shaped: its
+            // base moves to System.Object. Nothing instantiates these shells (zero
+            // registrations - that is why the group was pruned), and external images
+            // bind them by typedef row plus name, which are untouched.
+            n.BaseType = ownerType.Module.ImportReference(typeof(object));
             foreach (var m in n.Methods.ToList()) { n.Methods.Remove(m); removedMethods++; }
             removedTypes++;
         }

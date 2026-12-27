@@ -893,7 +893,12 @@ sites survive). The undeleted groups keep their `hook_`/`orig_` nested delegate
 into every compiled assembly's external-type tokens, so deleting a typedef row
 renumbers every later row and the baked tokens fall out of bounds at class
 creation (`BadImageFormatException: Invalid typedef token`, mods auto-disabled -
-hardware run 16). Row numbers in the trimmed image must be stock-identical. The link constraint is the image's ±128 MiB CALL26 reach:
+hardware run 16). Row numbers in the trimmed image must be stock-identical.
+A methodless `MulticastDelegate` shell segfaults `mono-aot-cross` (rc 139, no
+output, build 36), so shells are rebased to `System.Object`: nothing registers
+them (zero registrations is why the group was pruned) and external images bind
+them by row+name only. Rebased shells AOT in 25 s to 8.3 MB (stock image:
+6.5 min, 167.7 MB object; delete-trim crashed at runtime). The link constraint is the image's ±128 MiB CALL26 reach:
 in build 28's map the first `.data.rel.ro` table (Daybreak, the first AOT
 object) sat 125.0 MB above its `.text` targets, leaving only ~3 MB of image
 headroom. Object ladder (`object .text` / total): untrimmed 127 MB / 160 MB
