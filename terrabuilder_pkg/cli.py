@@ -1057,17 +1057,21 @@ def seed_tmod_input(out: Path, mods: list[str], staged: Path | None, sources: di
              "--game", str(dlls / "tModLoader.dll")])
         config = json.loads((inputs / "modset.json").read_text())
         for mod_name in packaged:
-            # Catalog mods can opt out of the LLVM backend ("llvm": false). LLVM's inlining costs
-            # ~10x the object .text (MagicStorage: 4.8 MiB LLVM vs 0.6 MiB plain mono AOT), and
-            # every AOT .text MiB eats 1:1 into the 128 MiB CALL26 reach between the first AOT
-            # object and its method table. Gameplay mods keep LLVM; UI QoL mods compile with
-            # plain mono AOT (still native, just less inlined).
-            if sources[mod_name].get("llvm", True):
-                llvm_modules.add(mod_name + ".dll")
+            # Catalog mods can opt out of AOT entirely ("skip_aot": true): Mono JITs them from
+            # the .tmod at runtime, the way runs 44-46 ran the QoL set. Every AOT .text MiB
+            # counts 1:1 against the 128 MiB CALL26 reach between the first AOT object and its
+            # method table; the 8 QoL mods cost 16.6 MiB with LLVM and 23.4 MiB plain, and the
+            # 13-mod link overflowed both. UI mods stay fast enough interpreted.
+            if sources[mod_name].get("skip_aot"):
+                continue
+            llvm_modules.add(mod_name + ".dll")
             # Bundled libraries (lib/<name>.dll, e.g. Fargo's Souls' StructureHelper) are mod code too.
             for library in read_tmod_info(staged / (mod_name + ".tmod"))["dllReferences"]:
-                if sources.get(library, {}).get("llvm", True):
-                    llvm_modules.add(library + ".dll")
+                llvm_modules.add(library + ".dll")
+        skipped = [m + ".dll" for m in packaged if sources[m].get("skip_aot")]
+        # dllReferences can name a skipped mod (MagicStorage -> SerousCommonLib); drop those too.
+        llvm_modules.difference_update(skipped)
+        config["skip_aot_modules"] = sorted(set(config.get("skip_aot_modules", [])) | set(skipped))
     else:
         inputs.mkdir(parents=True)
         shutil.copy2(dlls / "tModLoader.dll", inputs / "tModLoader.dll")

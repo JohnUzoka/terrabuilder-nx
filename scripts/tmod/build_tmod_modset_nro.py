@@ -97,7 +97,8 @@ extra_aot = config.get('extra_aot', [])
 assert len(extra_aot) == len(set(extra_aot))
 skip_aot_modules = config.get('skip_aot_modules', [])
 assert len(skip_aot_modules) == len(set(skip_aot_modules))
-assert not skip_aot_modules, 'tModLoader.dll AOT is required for this launcher'
+assert 'tModLoader.dll' not in skip_aot_modules, 'tModLoader.dll AOT is required for this launcher'
+assert not {'tModLoader.dll', 'FNA.dll'} & set(skip_aot_modules), 'FNA.dll must be compiled'
 
 llvm_modules = config.get('llvm_modules', [])
 assert len(llvm_modules) == len(set(llvm_modules))
@@ -169,6 +170,12 @@ compiled = ['tModLoader.dll', 'FNA.dll']
 compiled.extend(aot_replacements)
 compiled.extend(extra_aot)
 compiled.extend(external_members.keys())
+# skip_aot_modules ship as plain interpreted assemblies inside their .tmod (the launcher's
+# Mono JITs them; runs 44-46 prove QoL mods work interpreted). Every AOT .text MiB counts
+# against the 128 MiB CALL26 reach; a 2.6-9.7 MiB UI mod is not worth pushing the first
+# method table out of range.
+compiled = [name for name in compiled if name not in skip_aot_modules]
+assert set(llvm_modules) <= set(compiled), 'llvm_modules must not name skipped modules'
 assert len(compiled) == len(set(compiled)), 'Duplicate compiled assembly'
 input_hashes = {name: sha(INPUT / name) for name in set(compiled) | replacements.keys() | {'FNA.dll'}}
 baseline = json.loads((BASE / 'manifest.json').read_text())
