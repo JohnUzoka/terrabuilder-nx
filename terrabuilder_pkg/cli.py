@@ -839,6 +839,11 @@ def build_mod_sources(tmod_dir: Path, mods: list[str], workdir: Path, sources: d
         cmd = [eng, "run", "--rm", *user_args(eng, keep_id=False), "--entrypoint", "/tb/dotnet10/dotnet",
                "-e", "DOTNET_CLI_HOME=/tb/dotnet-home",
                "-e", "DOTNET_ROOT=/tb/dotnet10",
+               # tML's ModCompile step runs `dotnet tModLoader.dll -server -build`; tModLoader.dll
+               # is net8.0-pinned and the image carries only the net10 runtime (same roll-forward
+               # the host tools use). Without it the C# compile succeeds and ModCompile dies on
+               # "You must install or update .NET to run this application."
+               "-e", "DOTNET_ROLL_FORWARD=LatestMajor",
                "-e", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1",
                "-e", "DOTNET_CLI_TELEMETRY_OPTOUT=1",
                "-e", "HOME=/tb/tmod-home",
