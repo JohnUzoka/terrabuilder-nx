@@ -1057,10 +1057,17 @@ def seed_tmod_input(out: Path, mods: list[str], staged: Path | None, sources: di
              "--game", str(dlls / "tModLoader.dll")])
         config = json.loads((inputs / "modset.json").read_text())
         for mod_name in packaged:
-            llvm_modules.add(mod_name + ".dll")
+            # Catalog mods can opt out of the LLVM backend ("llvm": false). LLVM's inlining costs
+            # ~10x the object .text (MagicStorage: 4.8 MiB LLVM vs 0.6 MiB plain mono AOT), and
+            # every AOT .text MiB eats 1:1 into the 128 MiB CALL26 reach between the first AOT
+            # object and its method table. Gameplay mods keep LLVM; UI QoL mods compile with
+            # plain mono AOT (still native, just less inlined).
+            if sources[mod_name].get("llvm", True):
+                llvm_modules.add(mod_name + ".dll")
             # Bundled libraries (lib/<name>.dll, e.g. Fargo's Souls' StructureHelper) are mod code too.
             for library in read_tmod_info(staged / (mod_name + ".tmod"))["dllReferences"]:
-                llvm_modules.add(library + ".dll")
+                if sources.get(library, {}).get("llvm", True):
+                    llvm_modules.add(library + ".dll")
     else:
         inputs.mkdir(parents=True)
         shutil.copy2(dlls / "tModLoader.dll", inputs / "tModLoader.dll")
