@@ -888,7 +888,12 @@ mod DLLs, and the assembly's own Lowered detour factories; same-family plumbing
 links never demand. 223 of ~25.7k groups survive (0.75 MB instead of 9.7 MB,
 5.4k instead of 154k methods; DANGLING = 0 by a final token scan, and
 `LoweredHookRegistry::ClearModHooks` only names lowered groups, so its call
-sites survive). The link constraint is the image's ±128 MiB CALL26 reach:
+sites survive). The undeleted groups keep their `hook_`/`orig_` nested delegate
+*typedefs* as methodless shells: Mono's AOT bakes raw typedef *row numbers*
+into every compiled assembly's external-type tokens, so deleting a typedef row
+renumbers every later row and the baked tokens fall out of bounds at class
+creation (`BadImageFormatException: Invalid typedef token`, mods auto-disabled -
+hardware run 16). Row numbers in the trimmed image must be stock-identical. The link constraint is the image's ±128 MiB CALL26 reach:
 in build 28's map the first `.data.rel.ro` table (Daybreak, the first AOT
 object) sat 125.0 MB above its `.text` targets, leaving only ~3 MB of image
 headroom. Object ladder (`object .text` / total): untrimmed 127 MB / 160 MB

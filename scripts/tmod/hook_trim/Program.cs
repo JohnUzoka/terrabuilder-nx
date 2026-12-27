@@ -185,8 +185,16 @@ if (demanded.Count == 0) { Console.Error.WriteLine("hook_trim: no demand found; 
 
 bool Kept(string owner, string suffix) => demanded.TryGetValue(owner, out var s) && s.Contains(suffix);
 
-// Delete undemanded groups at every plumbing owner: top-level containers AND nested
-// holders (On_X/Nested/hook_Y).
+// Cut undemanded groups at every plumbing owner: top-level containers AND nested
+// holders (On_X/Nested/hook_Y). The nested hook_/orig_ delegate TYPES stay (stripped
+// of every method): Mono resolves nested TypeRef scopes by raw typedef row numbers
+// baked into other assemblies at AOT time (build 35 run 16: 'Invalid typedef token
+// 2001ce7/2001f41/20046ef' - rows 7399/8001/18159 of the STOCK 60,640-row table,
+// which a deleted-type numbering (3,756 rows) put out of bounds). Keeping the shells
+// keeps every typedef row number stock-identical; deleting the ~150k methods is what
+// makes the AOT object fit. An empty delegate class is inert: nothing instantiates
+// unregistered hooks, and tML's HookEndpointManager enumerates by add_/remove_
+// methods, which stay deleted.
 var deleted = new HashSet<(string owner, string suffix)>();
 int removedTypes = 0, removedMethods = 0, removedFields = 0, keptGroups = 0;
 void Prune(TypeDefinition ownerType)
@@ -207,7 +215,12 @@ void Prune(TypeDefinition ownerType)
         if (Kept(ownerType.FullName, s)) { keptGroups++; continue; }
         deleted.Add((ownerType.FullName, s));
         foreach (var n in ownerType.NestedTypes.Where(t => (t.Name.StartsWith("orig_") || t.Name.StartsWith("hook_")) && t.Name[5..] == s).ToList())
-        { ownerType.NestedTypes.Remove(n); removedTypes++; }
+        {
+            // Shell stays (typedef row must keep its stock number for raw tokens baked
+            // into other assemblies); every method goes.
+            foreach (var m in n.Methods.ToList()) { n.Methods.Remove(m); removedMethods++; }
+            removedTypes++;
+        }
         foreach (var m in ownerType.Methods.Where(m =>
                  (m.Name == "add_" + s || m.Name == "remove_" + s || m.Name == "orig_" + s || m.Name.StartsWith("orig_" + s + "_")
                   || m.Name == "ClearHooks_" + s)).ToList())
