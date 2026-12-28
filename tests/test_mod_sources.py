@@ -1,8 +1,8 @@
-"""Mod selection rules of the guided build and the tModLoader version gate for .tmod packages."""
+"""Mod selection rules of the guided build, the tModLoader version gate for .tmod packages, and the variant key's compile-policy sensitivity."""
 import unittest
 from pathlib import Path
 
-from scripts.tmod.tmod_file import loader_version_problem
+from scripts.tmod.tmod_file import PORT_LOADER_VERSION, loader_version_problem
 from terrabuilder_pkg.installer import ModChoice
 
 
