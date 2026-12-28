@@ -914,8 +914,20 @@ objects LAST on the link line (the archives' code moves out of the span; the
 archives repeat after them so AOT-demanded members still resolve): an offline
 relink of build 37's objects with the new order took Daybreak's span from
 126.76 MB (slack 1.24 MB) to 116.07 MB (slack 11.93 MB) with identical
-sections. Future mod-set growth now has ~11 MB before it needs more trimming
-or `-mlong-call`-style veneers.
+sections. The ceiling scales with total AOT `.text`: each added mod's objects
+sit above the earlier tables, and the first object's table spans (nearly) all
+of it. Measured 2026-12-27 on 8 QoL mods (RecipeBrowser, BossChecklist,
+WheresMyItems, CheatSheet, HEROsMod, SerousCommonLib, MagicStorage,
+AlchemistNPCLite): LLVM sidecars add 16.6 MB (MagicStorage 4.8), plain mono
+AOT adds 23.4 MB (MagicStorage plain 9.7 > LLVM 5.4) — a 13-mod set overflowed
+CALL26 with the mods compiled EITHER way (build 39b LLVM: 132.8 MB span;
+39c plain: first table truncated). AOT-ing the QoL mods cannot fit; the set
+only links with them out of AOT entirely (`skip_aot_modules`, catalog
+`"skip_aot": true`): Mono JITs them from the .tmod, which runs 44-46 already
+showed works for this set. Build 39d links at Daybreak span 116.22 MB (slack
+11.78 MB) — the interpreted mods add nothing to the span. The lever for more
+mods is therefore which mods are AOT-ed (per-frame gameplay code: LLVM),
+not more hook trimming or `-mlong-call`-style veneers.
 `prepare_modset.py` puts `TerrariaHooks.dll` in `aot_replacements` whenever
 trimming is on; `--interpret-hooks` opts out of both.
 
