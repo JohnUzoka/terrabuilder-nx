@@ -612,44 +612,63 @@ def parse_mod_flags(value: str | None, catalog: dict[str, dict]) -> list[str]:
     return dependency_closed_mods(selected, catalog)
 
 
-# Measured on hardware 2026-12-27/28 (Fargo 2.0 set, profiler builds; the "interpreted cost"
-# is what running that mod interpreted adds to the frame in the measured scenes, and "AOT
-# cost" is the mod's LLVM object .text, which counts 1:1 against the 128 MiB CALL26 link
-# reach shared by every AOT assembly in the NRO).
-MOD_COMPILE_NOTES = {
-    "MagicStorage": "heavy: ~+30-60 ms/frame in crowds even AOT (storage UI hooks run every frame); AOT costs 4.8 MiB of link reach. Interpreted it is worse (~+70 ms). Consider leaving it out of big sets.",
-    "BossChecklist": "moderate: 3 per-frame hooks; AOT costs 1.9 MiB.",
-    "RecipeBrowser": "light: 1 per-frame hook + 1 detour; AOT costs 1.7 MiB.",
-    "SerousCommonLib": "MagicStorage's library; AOT it when MagicStorage is AOTed (1.4 MiB), interpreted rides along.",
-    "HEROsMod": "light-moderate: 2 per-frame hooks; AOT costs 1.6 MiB.",
-    "CheatSheet": "light: 0 per-frame hooks (info panels only); fine interpreted, AOT costs 1.4 MiB.",
-    "AlchemistNPCLite": "light: 0 per-frame hooks (shops only); fine interpreted, AOT costs 1.35 MiB.",
-    "WheresMyItems": "light: 0 per-frame hooks; fine interpreted, AOT costs 0.9 MiB.",
+# Measured on hardware 2026-12-27/28 (Fargo 2.0 set, profiler builds). `mib` is the mod's LLVM
+# object .text, which counts 1:1 against the 128 MiB CALL26 call reach every AOT assembly in one
+# NRO shares (the Fargo 2.0 set plus framework leaves ~11.8 MiB of it). `hooks` is per-frame hook
+# registrations (inventory-2.json), the driver of how much interpreted hurts. `cost` is the
+# per-frame cost in crowds, measured AOT and interpreted.
+MOD_COMPILE_COSTS = {
+    "MagicStorage": {"mib": 4.82, "hooks": 31, "cost": "heavy: ~15-20 ms/frame even compiled (its storage UI hooks run every update); ~70 ms interpreted. Leave it out of big mod sets if you want frames."},
+    "BossChecklist": {"mib": 1.88, "hooks": 3, "cost": "moderate: 3 per-frame hooks."},
+    "RecipeBrowser": {"mib": 1.73, "hooks": 2, "cost": "light: 1 per-frame hook plus 1 detour."},
+    "SerousCommonLib": {"mib": 1.37, "hooks": 1, "cost": "MagicStorage's library: compile it the same way as MagicStorage."},
+    "HEROsMod": {"mib": 1.61, "hooks": 2, "cost": "light-moderate: 2 per-frame hooks."},
+    "CheatSheet": {"mib": 1.39, "hooks": 0, "cost": "light: no per-frame hooks (info panels only) - costs nothing interpreted, so it can stay out of the way of the size limit."},
+    "AlchemistNPCLite": {"mib": 1.35, "hooks": 0, "cost": "light: no per-frame hooks (shops only) - fine interpreted."},
+    "WheresMyItems": {"mib": 0.91, "hooks": 0, "cost": "light: no per-frame hooks - fine interpreted."},
 }
+
+# What the Fargo 2.0 set plus framework leaves of the 128 MiB reach (build 39d/42 linker maps).
+AOT_REACH_SLACK_MIB = 11.8
+
+
+def mod_compile_lines(mods: list[str], sources: dict[str, dict]) -> list[str]:
+    """One line per selected non-gameplay mod: how it compiles and what it costs."""
+    lines = []
+    for mod in sorted(mods):
+        if mod in GAMEPLAY_MODS or sources[mod].get("library_only"):
+            continue
+        how = "interpreted" if sources[mod].get("skip_aot") else "compiled"
+        cost = MOD_COMPILE_COSTS.get(mod, {}).get("cost", "")
+        lines.append(f"  {mod:18} {how:11}" + (f"  - {cost}" if cost else ""))
+    return lines
+
+
+def aot_reach_used_mib(mods: list[str], sources: dict[str, dict]) -> float:
+    """LLVM object MiB the selected mods would add to the shared call reach."""
+    return sum(MOD_COMPILE_COSTS[m]["mib"] for m in mods
+               if m in MOD_COMPILE_COSTS and not sources[m].get("skip_aot"))
+
+
+GAMEPLAY_MODS = {"Fargowiltas", "FargoSeeds", "FargowiltasMusic", "Daybreak", "FargowiltasSouls", "StructureHelper"}
 
 
 def say_mod_compile_policy(mods: list[str], sources: dict[str, dict]) -> None:
     """Print how each selected non-gameplay mod compiles and what it costs, so the
-    AOT-vs-interpreted trade-off is visible before the build, not after a slow game."""
-    gameplay = {"Fargowiltas", "FargoSeeds", "FargowiltasMusic", "Daybreak", "FargowiltasSouls", "StructureHelper"}
-    aot, interp = [], []
-    for mod in mods:
-        if sources[mod].get("library_only"):
-            continue
-        (interp if sources[mod].get("skip_aot") else aot).append(mod)
-    if not any(m not in gameplay for m in mods):
+    compiled-vs-interpreted trade-off is visible before the build, not after a slow game."""
+    if not any(m not in GAMEPLAY_MODS for m in mods):
         return
-    print("Mod compile policy (LLVM AOT = fastest, costs NRO link reach; interpreted = zero NRO cost, "
-          "runs ~5-10x slower when hot):")
-    for mod in sorted(mods):
-        if mod in gameplay or sources[mod].get("library_only"):
-            continue
-        how = "interpreted" if sources[mod].get("skip_aot") else "LLVM AOT"
-        note = MOD_COMPILE_NOTES.get(mod)
-        print(f"  {mod:18} {how:11}" + (f"  - {note}" if note else ""))
-    if aot and interp:
-        print("Overrides: --interpret-mods A,B / --aot-mods C,D (measured costs above; AOT assemblies share "
-              "a 128 MiB call reach - many big AOT mods fail to link, not run).")
+    print("Mod compile policy (compiled = fastest, but every MiB of a mod's code uses up the fixed "
+          "call reach one NRO has; interpreted = free, runs ~5-10x slower when hot):")
+    print("\n".join(mod_compile_lines(mods, sources)))
+    used = aot_reach_used_mib(mods, sources)
+    if used > AOT_REACH_SLACK_MIB:
+        print(f"  WARNING: these mods need {used:.1f} MiB of the ~{AOT_REACH_SLACK_MIB} MiB of call reach "
+              "left after the game assemblies. The build will fail at link - interpret one or more of the "
+              "bigger ones (--interpret-mods, or press a in the guided mod list).")
+    elif any(sources[m].get("skip_aot") for m in mods if m in MOD_COMPILE_COSTS):
+        print(f"  Overrides: --interpret-mods A,B / --aot-mods C,D "
+              f"(these mods use {used:.1f} of ~{AOT_REACH_SLACK_MIB} MiB; over that the build won't link).")
 
 
 def source_identity(source: dict) -> str:

@@ -652,9 +652,14 @@ class Wizard:
             status = "tested on Switch" if source.get("tested") else "experimental"
             spdx = source.get("spdx_license", "")
             short = "no license" if spdx in ("", "NOASSERTION", "NONE") else spdx
-            return (f"{source['version']} · {short} · {status}",
-                    f"License: {source['license']}. {source.get('notes', '')} "
-                    f"Source: {source['repo']} at {source['commit'][:10]}.")
+            cost = cli.MOD_COMPILE_COSTS.get(source["id"], {}).get("cost", "")
+            how = ("interpreted" if source.get("skip_aot") else "compiled")
+            note = f"{source['version']} · {short} · {status} · {how}"
+            detail = (f"License: {source['license']}. {source.get('notes', '')} "
+                      f"Source: {source['repo']} at {source['commit'][:10]}.")
+            if cost:
+                detail += (f" Runs {how}. {cost} Press a to build it {'compiled' if source.get('skip_aot') else 'interpreted'} instead.")
+            return (note, detail)
         if source["kind"] == "git":
             return (f"{source['version']} · {source['license']}",
                     f"Source: {source['repo']} at {source['commit'][:10]}"
@@ -683,7 +688,8 @@ class Wizard:
 
         items = self.mod_items()
         event, key, self.mods_focus = ui.menu("Step 2 of 3 · Choose mods", items, intro=intro, on_toggle=on_toggle,
-                                              keys={"d": "remove GitHub mod"}, focus=self.mods_focus)
+                                              keys={"d": "remove GitHub mod", "a": "compiled / interpreted"},
+                                              focus=self.mods_focus)
         focus = self.mods_focus
         if event == "back":
             return "target"
@@ -705,6 +711,16 @@ class Wizard:
             else:
                 self.flash = "Only mods added from GitHub can be removed here."
             return "mods"
+        if event == "key" and key == "a":
+            source = self.choice.entries.get(focus)
+            if source is not None and source["kind"] == "catalog" and source["id"] in cli.MOD_COMPILE_COSTS:
+                source["skip_aot"] = not source.get("skip_aot", False)
+                self.flash = (f"{source['display_name']} now runs "
+                              + ("interpreted (free, slower when hot)." if source["skip_aot"]
+                                 else "compiled (fast, uses NRO size)."))
+            else:
+                self.flash = "Only curated mods with a measured size have a compiled/interpreted choice."
+            return "mods"
         return "summary"
 
     def step_summary(self) -> str:
@@ -721,6 +737,13 @@ class Wizard:
                       f"  {ui.bold('Content    ')} Terraria {self.content['version']} from {shown(self.content['content'])}",
                       f"  {ui.bold('Mods       ')} " + (shown_mods[0] if shown_mods else "none")]
             lines += [f"               {name}" for name in shown_mods[1:]]
+            used = cli.aot_reach_used_mib(mods, sources)
+            if any(not sources[m].get("skip_aot") for m in mods if m in cli.MOD_COMPILE_COSTS):
+                mark = ui.red if used > cli.AOT_REACH_SLACK_MIB else str
+                lines.append(f"  {ui.bold('Mods size  ')} " + mark(
+                    f"{used:.1f} of ~{cli.AOT_REACH_SLACK_MIB} MiB of size budget"
+                    + (" - too big, won't link; press a on a mod in the list to make it interpreted"
+                       if used > cli.AOT_REACH_SLACK_MIB else "")))
             lines += [f"  {ui.bold('Time       ')} about an hour the first time; later builds reuse unchanged steps"]
             out = OUT_DIR / f"tModLoader{cli.profile_suffix(self.profile)}"
         lines += [f"  {ui.bold('Build type ')} {PROFILES[self.profile]}",
