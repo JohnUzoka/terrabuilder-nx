@@ -655,10 +655,13 @@ class Wizard:
             cost = cli.MOD_COMPILE_COSTS.get(source["id"], {}).get("cost", "")
             how = ("interpreted" if source.get("skip_aot") else "compiled")
             note = f"{source['version']} · {short} · {status} · {how}"
-            detail = (f"License: {source['license']}. {source.get('notes', '')} "
-                      f"Source: {source['repo']} at {source['commit'][:10]}.")
+            # ui.menu shows only the first 4 detail lines: the compile choice leads, license/source follow.
+            detail = ""
             if cost:
-                detail += (f" Runs {how}. {cost} Press a to build it {'compiled' if source.get('skip_aot') else 'interpreted'} instead.")
+                detail += (f"Runs {how}. {cost} Press a to build it "
+                           f"{'compiled' if source.get('skip_aot') else 'interpreted'} instead. ")
+            detail += (f"License: {source['license']}. {source.get('notes', '')} "
+                       f"Source: {source['repo']} at {source['commit'][:10]}.")
             return (note, detail)
         if source["kind"] == "git":
             return (f"{source['version']} · {source['license']}",
