@@ -612,6 +612,46 @@ def parse_mod_flags(value: str | None, catalog: dict[str, dict]) -> list[str]:
     return dependency_closed_mods(selected, catalog)
 
 
+# Measured on hardware 2026-12-27/28 (Fargo 2.0 set, profiler builds; the "interpreted cost"
+# is what running that mod interpreted adds to the frame in the measured scenes, and "AOT
+# cost" is the mod's LLVM object .text, which counts 1:1 against the 128 MiB CALL26 link
+# reach shared by every AOT assembly in the NRO).
+MOD_COMPILE_NOTES = {
+    "MagicStorage": "heavy: ~+30-60 ms/frame in crowds even AOT (storage UI hooks run every frame); AOT costs 4.8 MiB of link reach. Interpreted it is worse (~+70 ms). Consider leaving it out of big sets.",
+    "BossChecklist": "moderate: 3 per-frame hooks; AOT costs 1.9 MiB.",
+    "RecipeBrowser": "light: 1 per-frame hook + 1 detour; AOT costs 1.7 MiB.",
+    "SerousCommonLib": "MagicStorage's library; AOT it when MagicStorage is AOTed (1.4 MiB), interpreted rides along.",
+    "HEROsMod": "light-moderate: 2 per-frame hooks; AOT costs 1.6 MiB.",
+    "CheatSheet": "light: 0 per-frame hooks (info panels only); fine interpreted, AOT costs 1.4 MiB.",
+    "AlchemistNPCLite": "light: 0 per-frame hooks (shops only); fine interpreted, AOT costs 1.35 MiB.",
+    "WheresMyItems": "light: 0 per-frame hooks; fine interpreted, AOT costs 0.9 MiB.",
+}
+
+
+def say_mod_compile_policy(mods: list[str], sources: dict[str, dict]) -> None:
+    """Print how each selected non-gameplay mod compiles and what it costs, so the
+    AOT-vs-interpreted trade-off is visible before the build, not after a slow game."""
+    gameplay = {"Fargowiltas", "FargoSeeds", "FargowiltasMusic", "Daybreak", "FargowiltasSouls", "StructureHelper"}
+    aot, interp = [], []
+    for mod in mods:
+        if sources[mod].get("library_only"):
+            continue
+        (interp if sources[mod].get("skip_aot") else aot).append(mod)
+    if not any(m not in gameplay for m in mods):
+        return
+    print("Mod compile policy (LLVM AOT = fastest, costs NRO link reach; interpreted = zero NRO cost, "
+          "runs ~5-10x slower when hot):")
+    for mod in sorted(mods):
+        if mod in gameplay or sources[mod].get("library_only"):
+            continue
+        how = "interpreted" if sources[mod].get("skip_aot") else "LLVM AOT"
+        note = MOD_COMPILE_NOTES.get(mod)
+        print(f"  {mod:18} {how:11}" + (f"  - {note}" if note else ""))
+    if aot and interp:
+        print("Overrides: --interpret-mods A,B / --aot-mods C,D (measured costs above; AOT assemblies share "
+              "a 128 MiB call reach - many big AOT mods fail to link, not run).")
+
+
 def source_identity(source: dict) -> str:
     """What a mod's package bytes depend on, for variant and package cache keys."""
     if source["kind"] == "file":
@@ -1236,6 +1276,14 @@ def build(args: argparse.Namespace) -> int:
         # A curated mod is built from its pinned source; other names come from .tmod files in Mods/.
         sources = {**{source["id"]: source for source in files}, **curated_mod_catalog()}
         mods = parse_mod_flags(args.mods, sources)
+        # Compile-policy overrides: --interpret-mods ships those mods as interpreted IL inside
+        # their .tmod (zero NRO text, ~5-10x slower when hot); --aot-mods compiles them with
+        # LLVM. Both keep the mod's package bytes identical, so they only re-key the variant.
+        for name in parse_mod_flags(args.interpret_mods, sources):
+            sources[name]["skip_aot"] = True
+        for name in parse_mod_flags(args.aot_mods, sources):
+            sources[name]["skip_aot"] = False
+        say_mod_compile_policy(mods, sources)
         tmod_dir = Path(args.game_dir).expanduser().resolve() if args.game_dir else ensure_tmodloader_release(workdir)
         terraria = Path(args.terraria).expanduser().resolve() if args.terraria else DEFAULT_TERRARIA
         out_dir = build_tmodloader(tmod_dir, mods, sources, workdir=workdir, out_root=out_root, profile=args.profile,
@@ -1474,7 +1522,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd")
     d = sub.add_parser("doctor"); d.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); d.set_defaults(func=doctor)
     t = sub.add_parser("toolchain"); t.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); t.add_argument("toolcmd", nargs="?", choices=["status", "verify", "pack"], default="status", help="pack: write the toolchain as the release asset --bundle installs"); t.add_argument("--from-source", action="store_true", help="build the toolchain from the pinned public sources in toolchain.lock.json (hours; see docs/BUILDING.md)"); t.add_argument("--bundle", nargs="?", const="", metavar="ARCHIVE", help="install the pinned prebuilt toolchain (downloaded, or ARCHIVE: a local copy of the release asset) and build the container image"); t.add_argument("--replace", action="store_true", help="with --from-source or --bundle, swap the new toolchain into <workdir>/toolchain, backing up the previous one"); t.add_argument("--out", type=Path, default=DEFAULT_OUT, help="pack: output folder (default: Output/)"); t.set_defaults(func=toolchain_command)
-    b = sub.add_parser("build", help="non-interactive build for scripts"); b.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); b.add_argument("--target", choices=["vanilla", "tmodloader"], required=True); b.add_argument("--game-dir", help="vanilla: a clean GOG Terraria 1.4.5.8 game folder; tmodloader: a tModLoader 2026.10.3.1 folder (default: downloaded from GitHub)"); b.add_argument("--mods", help="comma-separated tModLoader mods: curated ones, or the names of .tmod files in Mods/; 'none' for none"); b.add_argument("--terraria", help="tmodloader: a folder holding a Terraria 1.4.4.9 or 1.4.5.x install, whose Content/ the build uses (default: Terraria/ next to this script)"); b.add_argument("--out", help="output root (default: Output/ next to this script)"); b.add_argument("--profile", choices=["release", "debug", "profiler"], default="release"); b.add_argument("--debug-diagnostics", action="store_const", const="debug", dest="profile", help="alias for --profile debug"); b.set_defaults(func=build)
+    b = sub.add_parser("build", help="non-interactive build for scripts"); b.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); b.add_argument("--target", choices=["vanilla", "tmodloader"], required=True); b.add_argument("--game-dir", help="vanilla: a clean GOG Terraria 1.4.5.8 game folder; tmodloader: a tModLoader 2026.10.3.1 folder (default: downloaded from GitHub)"); b.add_argument("--mods", help="comma-separated tModLoader mods: curated ones, or the names of .tmod files in Mods/; 'none' for none"); b.add_argument("--interpret-mods", help="comma-separated mods from --mods to ship interpreted (Mono runs them from the .tmod): zero NRO size cost, ~5-10x slower when hot; the build prints measured per-mod costs"); b.add_argument("--aot-mods", help="comma-separated mods from --mods to compile with LLVM AOT, overriding the catalog policy: fastest, but every MiB of code eats the NRO's fixed call reach and too many big AOT mods fail to link"); b.add_argument("--terraria", help="tmodloader: a folder holding a Terraria 1.4.4.9 or 1.4.5.x install, whose Content/ the build uses (default: Terraria/ next to this script)"); b.add_argument("--out", help="output root (default: Output/ next to this script)"); b.add_argument("--profile", choices=["release", "debug", "profiler"], default="release"); b.add_argument("--debug-diagnostics", action="store_const", const="debug", dest="profile", help="alias for --profile debug"); b.set_defaults(func=build)
     c = sub.add_parser("compare"); c.add_argument("--out"); c.set_defaults(func=compare)
     r = sub.add_parser("report", help="save Output/terrabuilder-report-<time>.zip: the logs and this computer's details, the one file to send with a bug report"); r.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); r.add_argument("--out", help="folder for the zip (default: Output/ next to this script)"); r.set_defaults(func=lambda a: __import__("terrabuilder_pkg.report", fromlist=["main"]).main(a))
     args = p.parse_args(argv)

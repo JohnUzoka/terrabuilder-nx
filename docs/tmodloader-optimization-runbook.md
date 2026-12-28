@@ -946,6 +946,23 @@ showed works for this set. Build 39d links at Daybreak span 116.22 MB (slack
 11.78 MB) — the interpreted mods add nothing to the span. The lever for more
 mods is therefore which mods are AOT-ed (per-frame gameplay code: LLVM),
 not more hook trimming or `-mlong-call`-style veneers.
+
+Hardware A/B of the split (same 39d NRO, `enabled.json` flips only; run 19
+five mods 40.3 med, run 20 seven small interpreted 14-19 med, run 18 all
+eight interpreted 8 med): MagicStorage interpreted costs ~70 ms/frame.
+Build 42 (tmodcli-632c7b081cb0, twelve mods, HEROsMod dropped) AOTs the
+hook-heavy QoL four (MagicStorage+BossChecklist+RecipeBrowser+SerousCommonLib
+= 9.8 MB of the 11.78 MB slack; worst table 127.20/128, slack 0.80 MB) and
+interprets the three measured 0-hook mods (CheatSheet, WheresMyItems,
+AlchemistNPCLite, ~free). Run 21 (that NRO, extra_present off): ~26-30 fps
+crowds, ~40 near-idle - MagicStorage costs ~15-20 ms/frame even NATIVE, so
+its cost is its own per-frame UI work, not the interpreter. AOT-vs-interpret
+is therefore a builder choice, not a build-time constant: the CLI exposes
+--interpret-mods/--aot-mods, prints per-mod measured costs (MOD_COMPILE_NOTES),
+and the catalog carries the default split. extra_present (`render_fps=31`,
+"30 FPS + Extra Present"; run 21 t=578-786 s): halves fps (~12-15, swap_ms/s
+~25 vs 200+) while submitting almost nothing (15 of 2775 frames had a safe
+early copy) - keep it off in game, experimental.
 `prepare_modset.py` puts `TerrariaHooks.dll` in `aot_replacements` whenever
 trimming is on; `--interpret-hooks` opts out of both.
 
