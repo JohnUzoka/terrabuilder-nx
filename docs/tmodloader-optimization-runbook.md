@@ -120,6 +120,24 @@ The debug and profiler profiles collect:
   emulator reaches its memory cap before the title creates a frame. This is
   not evidence about Switch graphics cost.
 
+Two harness facts settled on 2026-12-27:
+
+- **The emulator cannot drive tModLoader's menus.** Ryujinx runs `--no-gui`, so
+  there is no X window: `xwd -root` yields no image and `xdotool` finds no
+  window to focus (no `keys.txt` entry in any prior run ever reported one). The
+  `cmd` file's `shot`/`click` therefore do nothing useful in tModLoader runs,
+  and `--input-profile-1 bh` maps only pad buttons to host keys, which is how
+  `-skipselect` works. Anything needing aimable UI - Manage Mods toggles, the
+  Reload Mods button, opening a mod's window (MagicStorage, RecipeBrowser) - is
+  console-only. The 13-mod reload cycle is not emulatable; run 46 already
+  settled the mechanism on hardware (eleven mods toggled, reloaded in 187 s).
+- **A build's tmods belong to that build.** Booting the 13-mod NRO over the
+  five-mod build's packages aborted at 550 s: `Failed to load AOT module
+  'Daybreak' while running in aot-only mode: doesn't match assembly` followed
+  by the `NX_FATAL_DIAG` abort. Hook trimming is variant-specific, so an NRO
+  upload must carry its own variant's `.tmod` set (verified by hash before the
+  card write, and again after: `sha256sum` both sides).
+
 Plus+Minus toggles the on-screen FPS counter in tModLoader builds (see
 "Withdrawn" below), but read fps from `NX_FPS`, which also has frame times.
 
