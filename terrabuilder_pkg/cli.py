@@ -655,7 +655,10 @@ def tmod_variant_key(base: Path, mods: list[str], sources: dict[str, dict], prof
                 h.update(rel.as_posix().encode() + b"\0" + sha256(path).encode())
     h.update(profile.encode())
     for mod in mods:
-        h.update(mod.encode() + b"\0" + source_identity(sources[mod]).encode() + b"\0")
+        # skip_aot changes which assemblies the AOT compiler compiles (and hence the NRO), not
+        # the mod's package bytes, so it belongs in the variant key but not source_identity.
+        h.update(mod.encode() + b"\0" + source_identity(sources[mod]).encode()
+                 + b"\0" + str(sources[mod].get("skip_aot", False)).encode() + b"\0")
     # Matches the toolchain components the stages key on, so a toolchain rebuild (e.g. swapping
     # in a from-source toolchain) invalidates cached variants instead of silently reusing a
     # candidate AOT-compiled against the old one.

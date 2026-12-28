@@ -114,7 +114,7 @@
     {
       "id": "RecipeBrowser",
       "name": "RecipeBrowser",
-      "skip_aot": true,
+      "skip_aot": false,
       "display_name": "Recipe Browser",
       "version": "0.12.0.3",
       "repo": "https://github.com/JavidPack/RecipeBrowser.git",
@@ -130,7 +130,7 @@
     {
       "id": "BossChecklist",
       "name": "BossChecklist",
-      "skip_aot": true,
+      "skip_aot": false,
       "display_name": "Boss Checklist",
       "version": "2.2.4",
       "repo": "https://github.com/JavidPack/BossChecklist.git",
@@ -194,7 +194,7 @@
     {
       "id": "SerousCommonLib",
       "name": "SerousCommonLib",
-      "skip_aot": true,
+      "skip_aot": false,
       "display_name": "Serous Common Library",
       "version": "1.0.6.2",
       "repo": "https://github.com/absoluteAquarian/SerousCommonLib.git",
@@ -211,7 +211,7 @@
     {
       "id": "MagicStorage",
       "name": "MagicStorage",
-      "skip_aot": true,
+      "skip_aot": false,
       "display_name": "Magic Storage",
       "version": "0.7.0.11",
       "repo": "https://github.com/blushiemagic/MagicStorage.git",
