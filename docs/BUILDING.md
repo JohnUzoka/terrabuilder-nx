@@ -49,7 +49,7 @@ the build image: devkitPro's `devkitpro/devkita64:20260219` from Docker Hub, pin
 by digest (`BUILD_IMAGE` in `terrabuilder_pkg/containers.py`) and used as published. The
 guided build offers both steps when its machine check finds them missing.
 
-The asset holds the from-source toolchain built 2026-10-03 plus the optional
+The asset holds the from-source toolchain built 2026-12-23 (FAudio 26.11) plus the optional
 component `tmod-runtime`, which tModLoader builds need: the open-source runtime
 parts of the maintainer's tModLoader builds (`scripts/tmod/runtime/README.md`
 records where each file came from; the from-source path does not produce it). It
@@ -60,7 +60,7 @@ asset, and updating the pin.
 
 ### Launchers
 
-The [Launchers release](https://github.com/JohnUzoka/terrabuilder-nx/releases/tag/launchers)
+The [Builder release](https://github.com/JohnUzoka/terrabuilder-nx/releases/tag/builder)
 carries `terrabuilder.cmd` (Windows) and `terrabuilder.sh` (Linux), which the README
 links. Release files don't follow `main`: after changing either launcher, upload it to
 that release again, replacing the old file. What they run after setting up is

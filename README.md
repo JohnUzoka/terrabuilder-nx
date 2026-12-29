@@ -11,8 +11,8 @@ XNB assets and hardware logs.
 ## Quick start
 
 **On Windows**, download
-[terrabuilder.cmd](https://github.com/JohnUzoka/terrabuilder-nx/releases/download/launchers/terrabuilder.cmd)
-from the [Launchers release](https://github.com/JohnUzoka/terrabuilder-nx/releases/tag/launchers),
+[terrabuilder.cmd](https://github.com/JohnUzoka/terrabuilder-nx/releases/download/builder/terrabuilder.cmd)
+from the [Builder release](https://github.com/JohnUzoka/terrabuilder-nx/releases/tag/builder),
 put it in an empty folder and double-click it. It sets up WSL with Ubuntu if needed
 (it asks first; this needs administrator rights and maybe a restart, after which it
 opens again by itself), installs Podman, git, rsync and Python in Ubuntu, keeps a copy
@@ -28,12 +28,12 @@ into Ubuntu before each run (an empty folder leaves Ubuntu's copy as it is), and
 only checks the machine.
 
 **On Linux**, download
-[terrabuilder.sh](https://github.com/JohnUzoka/terrabuilder-nx/releases/download/launchers/terrabuilder.sh)
+[terrabuilder.sh](https://github.com/JohnUzoka/terrabuilder-nx/releases/download/builder/terrabuilder.sh)
 from the same release into an empty folder and run it there with `bash terrabuilder.sh`,
 or from a terminal in that folder:
 
 ```sh
-curl -fsSLO https://github.com/JohnUzoka/terrabuilder-nx/releases/download/launchers/terrabuilder.sh
+curl -fsSLO https://github.com/JohnUzoka/terrabuilder-nx/releases/download/builder/terrabuilder.sh
 bash terrabuilder.sh
 ```
 

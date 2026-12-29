@@ -35,10 +35,10 @@ HEAVY_LOCK = Path.home() / ".cache/terrabuilder/.heavy.lock"
 # The prebuilt toolchain, a release asset written by `toolchain pack`. `toolchain --bundle`
 # downloads it, checks this SHA-256 and unpacks it as <workdir>/toolchain.
 TOOLCHAIN_BUNDLE = {
-    "url": "https://github.com/JohnUzoka/terrabuilder-nx/releases/download/toolchain-2026-11-01/"
-           "terrabuilder-toolchain-2026-11-01.tar.xz",
-    "sha256": "952ef74b0e346e635c10bf58dde64ab66235eeb78ce1dc670d06dfc749802a87",
-    "bytes": 287313340,
+    "url": "https://github.com/JohnUzoka/terrabuilder-nx/releases/download/toolchain-2026-12-23/"
+           "terrabuilder-toolchain-2026-12-23.tar.xz",
+    "sha256": "3f4ff5caf78b05fa503158c65886a7038a62833ff53b9ee01c4e831b01295a2e",
+    "bytes": 287435416,
 }
 TMOD_MESA_LIB = f"{tclib.MOUNT}/mesa/lib"
 # The tModLoader release the port is built from (the GitHub zip, 909 files).

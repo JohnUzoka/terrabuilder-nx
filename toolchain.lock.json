@@ -29,6 +29,7 @@
     "aot_compiler_patches": [
       "native/patches/mono-aot-large-method-ssa.patch"
     ],
+    "_aot_compiler_patches_comment": "The published prebuilt bundle's aot-compiler is the 2026-10-31 build, which predates this patch: no Switch-measured build used it. A --from-source toolchain does include it.",
     "upstreamed_patches_do_not_apply": [
       "native/patches/mono-switch-table-data-memory.patch",
       "native/patches/runtime-release-sockets-console.patch"
