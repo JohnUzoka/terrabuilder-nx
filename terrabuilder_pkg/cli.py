@@ -533,13 +533,27 @@ def validate_tmodloader(tmod_dir: Path) -> dict:
     return {"tmodloader_sha256": dll_sha, "version": TMOD_RELEASE["version"]}
 
 
+DOWNLOAD_ATTEMPTS = 8
+
+
 def download_pinned(url: str, expected_sha256: str, dest: Path) -> Path:
     """`dest`, downloaded from `url` unless a copy matching `expected_sha256` is already there."""
     if dest.is_file() and sha256(dest) == expected_sha256:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = dest.with_name(dest.name + ".partial")
-    run(["curl", "-fL", "--retry", "3", "-o", str(partial), url])
+    # -C - continues from what is already in `partial`, so a stalled or reset connection (curl exit
+    # 92, 18, 56 ...) costs only the unfinished part; curl's own --retry skips most of those errors.
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            run(["curl", "-fL", "-C", "-", "-o", str(partial), url])
+            break
+        except subprocess.CalledProcessError as error:
+            if attempt == DOWNLOAD_ATTEMPTS:
+                raise SystemExit(f"downloading {url} failed after {attempt} attempts (curl exit {error.returncode}); "
+                                 "run the command again to continue from the part already saved") from error
+            say(f"download interrupted (curl exit {error.returncode}); continuing, attempt {attempt + 1} of {DOWNLOAD_ATTEMPTS}")
+            time.sleep(2 * attempt)
     if sha256(partial) != expected_sha256:
         partial.unlink()
         raise SystemExit(f"the download of {url} does not match its pinned SHA-256")
