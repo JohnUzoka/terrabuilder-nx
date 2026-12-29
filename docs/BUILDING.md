@@ -49,7 +49,7 @@ the build image: devkitPro's `devkitpro/devkita64:20260219` from Docker Hub, pin
 by digest (`BUILD_IMAGE` in `terrabuilder_pkg/containers.py`) and used as published. The
 guided build offers both steps when its machine check finds them missing.
 
-The asset holds the from-source toolchain built 2026-10-03 plus the optional
+The asset holds the from-source toolchain built 2026-12-23 (FAudio 26.11) plus the optional
 component `tmod-runtime`, which tModLoader builds need: the open-source runtime
 parts of the maintainer's tModLoader builds (`scripts/tmod/runtime/README.md`
 records where each file came from; the from-source path does not produce it). It
@@ -60,7 +60,7 @@ asset, and updating the pin.
 
 ### Launchers
 
-The [Launchers release](https://github.com/JohnUzoka/terrabuilder-nx/releases/tag/launchers)
+The [Builder release](https://github.com/JohnUzoka/terrabuilder-nx/releases/tag/builder)
 carries `terrabuilder.cmd` (Windows) and `terrabuilder.sh` (Linux), which the README
 links. Release files don't follow `main`: after changing either launcher, upload it to
 that release again, replacing the old file. What they run after setting up is
@@ -155,11 +155,11 @@ The CLI also builds the Nintendo Switch tModLoader port:
 ./terrabuilder build --target tmodloader --mods ThoriumMod --terraria ~/Steam-copy/Terraria
 ```
 
-It uses tModLoader 2026.7.3.0, the release the patch chain and NxFix were made for.
+It uses tModLoader 2026.10.3.1, the release the patch chain and NxFix are made for.
 `--game-dir` may name a tModLoader folder with exactly that `tModLoader.dll`
-(SHA-256 `d530e508...`); without it, the CLI downloads the GitHub release zip
-(SHA-256 `6f51610f...`, 941 files) into `<workdir>/downloads` and unpacks it under
-`<workdir>/tmodloader/2026.7.3.0`. `--mods` takes curated mods and the names of
+(SHA-256 `a77d5c15...`); without it, the CLI downloads the GitHub release zip
+(SHA-256 `dea9c28d...`, 909 files) into `<workdir>/downloads` and unpacks it under
+`<workdir>/tmodloader/2026.10.3.1`. `--mods` takes curated mods and the names of
 `.tmod` packages in `Mods/` (a curated name is built from source); the guided build
 also adds mods built from a GitHub commit (`Mods/git-mods.json`).
 
@@ -169,6 +169,19 @@ deep, like the guided build's `Terraria/` folder, which is the default). GOG's
 Linux `game` folder and a copy of Steam's `Terraria` folder (with `Content/` beside
 `Terraria.exe`) both work; the version comes from `changelog.txt`. Vanilla builds
 still need clean GOG 1.4.5.8 for Linux.
+
+Mod textures of 64 KB or more (decoded) are compressed to BC7 when the packages are
+prepared (`scripts/tmod/texture_compress.py`, loader side NxFix patch 33), a quarter of
+their memory; Fargo's Souls 2.0 needs it to fit the Switch (495 MB of its textures took
+the newlib heap to 95% in hardware runs 10 and 11). A texture whose BC7 result decodes
+below 40 dB PSNR stays uncompressed. The encoder needs three Python packages that the
+`terrabuilder` launcher does not otherwise use; a build stops with the install command
+when they are missing:
+
+```sh
+python3 -m venv ~/.cache/terrabuilder/venv && ~/.cache/terrabuilder/venv/bin/pip install etcpak texture2ddecoder numpy
+PYTHONPATH=. ~/.cache/terrabuilder/venv/bin/python -m terrabuilder_pkg build --target tmodloader --mods FargowiltasSouls
+```
 
 A tModLoader build reads only the toolchain, which must include the optional
 `tmod-runtime` component (the Mono runtime, framework, CoreLib, AOT compiler and
@@ -183,7 +196,7 @@ derived from the game or tModLoader is made on your machine:
 | base | `scripts/tmod/base_romfs.py` (`flat_libs/`, the stock `romfs/`), `scripts/tmod/launcher/native_assets.py` (NACP, icon from the release's logo) | `tmod/base-<key>/` |
 | launcher | `scripts/launcher/build_launcher.py` (3.1) | `launcher-src/<profile>/` |
 | mod sources | catalog and GitHub mods, built in the image | `tmod/packages/<key>/` |
-| prepare | `scripts/tmod/prepare_modset.py`: mod tuning, hook scan, IL and hook lowering | `tmod/<variant>/input/` |
+| prepare | `scripts/tmod/prepare_modset.py`: mod tuning, hook scan, IL and hook lowering, BC7 texture compression | `tmod/<variant>/input/` |
 | compile, link, package | `scripts/tmod/build_tmod_modset_nro.py` in devkitPro's build image | `tmod/<variant>/` |
 | verify | `scripts/tmod/verify_aot_dependencies.py`: AOT dependency MVIDs | `tmod/<variant>/aot-mvid-check.json` |
 
@@ -193,13 +206,10 @@ The patch stage is keyed on the release files it reads, the tool sources and the
 toolchain's `dotnet`/`cecil`; the base stage on those plus the hash of your
 `Content/` tree, the `tmod-runtime` digest and its scripts; the variant on the base,
 the build scripts and launcher sources, the mods, the build type and the toolchain.
-A stage is written to `<name>.partial` and renamed when complete. For the pinned
-release the patch stage reproduces the validated assemblies byte for byte (the
-shared-audio FNA is checked against `TMOD_SHARED_AUDIO_FNA_SHA256`), and with GOG
-1.4.4.9 Content the base RomFS equals the one earlier builds shipped except for the
-current NxFix `tModLoader.dll`, the repo-built NxCrypto, and three asset names
-(`Gore_240`, `Projectile_179`, `Projectile_618`) renamed to the case tModLoader
-expects, as it does on desktop (`TryFixFileCasings`). The icon is regenerated from
+A stage is written to `<name>.partial` and renamed when complete. The shared-audio
+FNA intermediate is checked against `SHARED_AUDIO_FNA_SHA256` before the pacing
+patch changes it. `NxPerformance.dll` is built from repository sources against
+the target's FNA and AOT-compiled with the game. The icon is regenerated from
 the release's `Libraries/Native/tModLoader256.bmp`.
 
 Every build starts from `scripts/tmod/base_modset.json` (the replacements, heap and
@@ -228,7 +238,7 @@ and version string but have different code, so they abort at mod load with
 verifier checks the staged inputs, not the SD card.
 
 A `.tmod` from `Mods/` is used as it is. The guided build checks it first: its
-loader version must be a tModLoader 1.4.4 release no newer than 2026.7
+loader version must be a tModLoader 1.4.4 release no newer than 2026.10
 (`loader_version_problem` in `scripts/tmod/tmod_file.py`, which `prepare_modset.py`
 and `build_tmod_modset_nro.py` apply too), and `hook_scan` must report no
 unsupported hook registration for it. Besides registrations it cannot resolve,
@@ -251,19 +261,26 @@ tModLoader release builds use the same quiet launcher defaults and OpenAL-free
 link behavior as vanilla. Debug/profiler profiles opt back into the timing wraps
 and launcher diagnostics.
 
-Curated mod metadata is in `terrabuilder_pkg/curated_tmod_mods.json`. The list is
-restricted to open-source tested mods pinned to upstream commits:
+Curated mod metadata is in `terrabuilder_pkg/curated_tmod_mods.json`. Entries are
+pinned to upstream commits; licenses range from MIT to source-available
+(the Fargo 2.0 set publishes no license text):
 
 | Mod | Version | Upstream | License | Dependencies |
 | --- | --- | --- | --- | --- |
 | Luminance | 1.0.3 | `DominicKarma/Luminance` tag `v1.0.3` (`1c187584...`) | MIT | |
-| Fargo's Mutant Mod | 3.3.6.7 | `Fargowilta/Fargowiltas` commit `0153d4aa...` | MIT | |
 | StructureHelper | 3.1.1 | `ScalarVector1/StructureHelper` tag `3.1.1` (`f224c11e...`) | MIT | |
-| Fargo's Souls Mod | 1.7.3.7 | `Fargowilta/FargowiltasSouls` commit `226fadea...` | MIT | Fargo's Mutant, Luminance, StructureHelper |
+| Fargo's Mutant Mod | 3.4.0.1 | `Fargo-Team/FargosMutantMod` commit `790bc4ee...` | source-available | |
+| Fargo's Best of Both Worlds | 1.0.2 | `Fargo-Team/BestOfBothWorlds` branch `2.0` (`f48c305a...`) | source-available | |
+| Fargo's Music Mod | 0.1.7.4 | `Fargo-Team/FargowiltasMusic` commit `93ce012c...` | source-available | |
+| Daybreak | 2.4.1 | `gold-meridian/daybreak-mod` commit `c593b929...` | source-available | |
+| Fargo's Souls Mod | 2.0 | `Fargo-Team/FargosSoulsMod` branch `2.0` (`1e2cec91...`) | source-available | Fargo's Mutant, Best of Both Worlds, Fargo's Music, Daybreak |
 
 The source-build path clones each selected repo at its pinned commit and invokes
-tML's `tModLoader.targets` in a container. For the host-only desktop ModCompile
-step, the CLI caches .NET 8 under `~/.cache/terrabuilder/dotnet8`, builds
+the pinned `Tomat.Terraria.ModLoader.Sdk` (2.1.3) in a container with the .NET 10
+SDK (the 2.0 set and Daybreak are written in C# 14). The SDK's Wine/fxc shader
+compile step is switched off; every pinned repo ships prebuilt `.fxc` assets.
+For the host-only desktop ModCompile
+step, the CLI caches .NET 10 under `~/.cache/terrabuilder/dotnet10`, builds
 FNA3D 26.07 from source under `~/.cache/terrabuilder/native-host/`, and exposes
 that FNA3D plus tML's Linux SDL2/FAudio libraries through `LD_LIBRARY_PATH`.
 These host native libraries are build-time inputs only and are never copied into
@@ -278,11 +295,14 @@ Its AOT object is verified against the staged assembly MVID. FNA's shared-audio
 patch is required: an earlier candidate used stock FNA and crashed when the
 XACT audio engine attempted to open a second SDL device.
 
-Hardware status of the current Fargo's Souls build: the mods load, the main menu
-and a world are reachable, and audio works. Known issues: in-world performance
-is very slow (an earlier build measured roughly 15-19 fps); the Plus+Minus
-FPS toggle did not work on an earlier build and has not been re-tested;
-multiplayer and extended play are untested.
+Hardware status: the 1.7.3.7-era Fargo set (loader 2026.7.3.0) loaded, reached
+the main menu and a world, and had working audio; in-world performance was slow
+(an early build measured roughly 15-19 fps, later runs 43-55 fps median). The
+2.0 set on loader 2026.10.3.1 has not been run on hardware yet: after the first
+build, re-verify shared-audio output first (the release FNA.dll changed), then
+mod load without JIT, then in-world FPS against the 43-55 fps baseline. The
+Plus+Minus FPS toggle did not work on an earlier build and has not been
+re-tested; multiplayer and extended play are untested.
 
 ## 1. Sources
 
@@ -388,8 +408,9 @@ order for `link_nro.py`.
 
 `scripts/patch_vanilla/run.py` applies Mono.Cecil patches to a clean GOG 1.4.5.8
 install and emits the managed assemblies the Switch build uses: `Terraria.exe`,
-patched `ReLogic.dll` and `FNA.dll`, `NxCrypto.dll`, `NxInputDiag.dll`, the other
-dependency DLLs embedded in `Terraria.exe`, and a receipt. Each patch checks the
+patched `ReLogic.dll` and `FNA.dll`, `NxCrypto.dll`, `NxInputDiag.dll`,
+`NxPerformance.dll`, the other dependency DLLs embedded in `Terraria.exe`, and
+a receipt. Each patch checks the
 expected method shapes before rewriting; the patch list is in
 `scripts/patch_vanilla/README.md`. `scripts/pack_terraria_romfs.py` stages the
 game into a RomFS tree, excluding the Windows/Framework BCL DLLs and Linux `.so`
@@ -397,6 +418,12 @@ files. The CLI runs both steps and adds the toolchain's framework assemblies and
 CoreLib. Where an embedded DLL shares a framework assembly's name (only
 `System.ValueTuple.dll`, a .NET Framework implementation), the RomFS keeps the
 net9 facade so its types do not duplicate CoreLib's.
+
+`managed/nx_performance/TileLighting.fxb` is repository-owned effect bytecode,
+not extracted game content. Regenerate it with Windows SDK `fxc /nologo /T
+fx_2_0 /Fo TileLighting.fxb TileLighting.fx` from that directory. The Linux
+builder embeds the checked-in bytecode; it does not need the Windows SDK.
+
 **Retained artifact:** the type-forwarding facades staged at the RomFS root
 (`mscorlib.dll`, `System.IO.Packaging.dll`,
 `System.Security.Permissions.dll`) are exact build-52 `runtime-romfs` files,
@@ -438,16 +465,23 @@ git clone --filter=blob:none -b terrabuilder-nx https://github.com/JohnUzoka/dot
 cd $W/runtime-llvm && git apply /path/to/terrabuilder-nx/native/patches/mono-coop-managed-allocator.patch \
   && git apply /path/to/terrabuilder-nx/native/patches/mono-aot-alc-resolve.patch && cd -
 cp scripts/release_bcl/build_llvm_cross.sh $W/runtime-llvm/
-podman run --rm -v $W:/build -v $W/recovery46/sdk-pristine:/mono-nx:ro \
+podman run --rm -v "$PWD:/work:ro" -v "$W:/build" -v "$W/recovery46/sdk-pristine:/mono-nx:ro" \
   --entrypoint /bin/bash localhost/monobuild-llvm:local /build/runtime-llvm/build_llvm_cross.sh
 ```
 
-It builds a second checkout of the same fork branch and the same two patches,
-separately from `$W/runtime-source` so the two configurations' build artifacts never
-mix, producing
+It builds a second checkout of the same fork plus the runtime patches and the
+compiler-only `mono-aot-large-method-ssa.patch`, separately from `$W/runtime-source`
+so the two configurations' build artifacts never mix, producing
 `artifacts/bin/mono/linux.x64.Debug/cross/linux-x64/libnx-arm64/{mono-aot-cross,opt,llc}`.
 Together with `libc++.so.1` and `libc++abi.so.1` they form the toolchain's
 `aot-compiler` component.
+
+For a compiler-only rebuild use `scripts/toolchain/build_llvm_cross.py --scratch DIR`
+with a new scratch directory, optionally `--sdk-pristine PATH`. Existing release
+bundles still carry their recorded compiler builds. A targeted tModLoader compile
+confirmed that the new compiler emits `NPC.VanillaAI_Inner` and `Projectile.VanillaAI`
+through LLVM instead of falling back with `SSA disabled`. The two lowered
+`Player.Update` bodies still use the native backend (`nested clauses`).
 
 The .NET build scripts in 3.3–3.5 use `$W/nuget-packages` by default (override
 with `NUGET_PACKAGES`). Behind a TLS-intercepting proxy, set
@@ -457,10 +491,10 @@ system CA bundle is used.
 ### 3.6 AOT compile and link
 
 The CLI's `aot` stage runs `scripts/compile_terraria_aot.py` in the LLVM image. It
-AOT-compiles the game-derived assemblies in the RomFS (Terraria, FNA, ReLogic,
-Newtonsoft.Json, NxCrypto, NxInputDiag and the other game libraries), Terraria and
-FNA through LLVM (`--llvm-module`), checks that every object binds the MVID of the
-staged assembly, and writes `build-manifest.json` and the module registration
+AOT-compiles the game-derived assemblies in the RomFS, including `NxPerformance`.
+Terraria, FNA and NxPerformance use LLVM with a 60-byte IL inline limit; the
+compiler checks that every object binds the MVID of the staged assembly and
+writes `build-manifest.json` and the module registration
 header `mono_aot_modules.h`.
 
 CoreLib and the framework are not compiled per build. The toolchain's
@@ -473,7 +507,7 @@ were compiled from; `--framework-aot` rejects a build whose CoreLib or framework
 assemblies differ. `scripts/build_framework_aot.py` rebuilds this component from
 the from-source runtime build (3.3's CoreLib/framework output and 3.5's cross
 compiler); `scripts/toolchain/build_from_source.py` runs it automatically and
-re-runs it whenever CoreLib or either framework assembly changes.
+re-runs it whenever the compiler, CoreLib or either framework assembly changes.
 
 The `native` stage runs `scripts/native/link_nro.py` in the LLVM image. It checks
 every AOT and launcher object against the SHA-256 recorded in `build-manifest.json`
@@ -518,4 +552,4 @@ launches, so rename or delete it between measured runs.
 | `/mono/gc_params.txt` | SD card | absent | One line passed to SGen as `MONO_GC_PARAMS`. Without it, tModLoader builds set `max-heap-size` to the managed region minus 160 MB, `soft-heap-limit` 256 MB lower, and synchronous sweeping (`no-lazy-sweep,no-concurrent-sweep`), logged as `NX_GC params=...`; vanilla builds use SGen's defaults. The v18 CLI builds used a 64 MB gap and need this file with `max-heap-size=968m,soft-heap-limit=712m,no-lazy-sweep,no-concurrent-sweep` (runs 45-46) |
 | `MONO_NX_EMBEDDED_BCL` | Makefile | 0 | Load CoreLib/framework from the NRO's RomFS |
 | `MONO_NX_FATAL_DIAG` | Makefile | 0 | Fatal Mono errors write a crash report |
-| `--llvm-module`, `--llvm-aot-extra` | `compile_terraria_aot.py` | CLI: Terraria, FNA | Modules compiled through LLVM, extra LLVM options |
+| `--llvm-module`, `--llvm-aot-extra`, `--llvm-inline-limit` | `compile_terraria_aot.py` | CLI: Terraria, FNA, NxPerformance; limit 60 | LLVM game modules, compiler options and IL-byte inline limit |

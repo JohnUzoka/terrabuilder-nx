@@ -1,8 +1,7 @@
 // Presented-frame and GPU buffer churn statistics for tModLoader builds.
 //
-// tModLoader runs its own game loop, so nx_input's NX_PHASE windows (reported from the
-// vanilla Tick) never print. Linked with -Wl,--wrap=SDL_GL_SwapWindow, this file times every
-// presented frame and, every 5 s, logs from the render thread:
+// nx_input owns the SDL swap wrapper. It calls this file for both regular
+// and copied swaps. Every 5 s this file logs from the render thread:
 //   NX_FPS elapsed window frames fps frame_ms avg/max, frames per time class, time inside
 //   SDL_GL_SwapWindow (GPU/vsync wait), nouveau_bo_new churn in the same window
 //   (count, MB, size classes, the most frequent size), and FNA3D draw calls per frame.
@@ -17,6 +16,9 @@
 #include <stdio.h>
 #include <switch.h>
 #include <io_util.h>
+#if defined(MONO_NX_GC_TRACE)
+#include "gc_trace.h"
+#endif
 
 typedef struct SDL_Window SDL_Window;
 void __real_SDL_GL_SwapWindow(SDL_Window *window);
@@ -40,6 +42,7 @@ void __real_FNA3D_DrawPrimitives(FNA3D_Device *device, int primitive_type, int32
 static Mutex stats_lock;
 static uint64_t start_tick, window_start, last_frame_end;
 static uint64_t frames, total_frames, frame_sum, frame_max, swap_sum, swap_max;
+static uint64_t regular_presents, copied_presents, total_regular, total_copied;
 static uint64_t frames_60, frames_30, frames_20, frames_slow;
 static uint64_t bo_count, bo_bytes, bo_small, bo_medium, bo_large, bo_huge, bo_failed, bo_total;
 static uint64_t bo_vram, bo_gart;
@@ -130,22 +133,25 @@ static void report(uint64_t now)
         "frame_ms avg/max=%.1f/%.1f le17/le34/le50/gt50=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 " "
         "swap_ms sum/max=%.0f/%.1f bo=%" PRIu64 " bo_mb=%.1f le64k/le1m/le4m/gt4m=%" PRIu64 "/%" PRIu64 "/%" PRIu64 "/%" PRIu64 " "
         "vram/gart=%" PRIu64 "/%" PRIu64 " top_size=0x%" PRIx64 "x%" PRIu64 " bo_failed=%" PRIu64 " "
-        "draws/frame avg/max=%.0f/%" PRIu64,
+        "draws/frame avg/max=%.0f/%" PRIu64 " regular=%" PRIu64 "/%" PRIu64
+        " copied=%" PRIu64 "/%" PRIu64,
         MS(now - start_tick) / 1000.0, window, frames, total_frames, frames / window,
         frames ? MS(frame_sum) / frames : 0.0, MS(frame_max), frames_60, frames_30, frames_20, frames_slow,
         MS(swap_sum), MS(swap_max), bo_count, bo_bytes / 1048576.0, bo_small, bo_medium, bo_large, bo_huge,
         bo_vram, bo_gart, top_size, top_count, bo_failed,
-        frames ? (double)window_draws / frames : 0.0, window_draws_max);
+        frames ? (double)window_draws / frames : 0.0, window_draws_max,
+        regular_presents, total_regular, copied_presents, total_copied);
     window_start = now;
     frames = frame_sum = frame_max = swap_sum = swap_max = 0;
     window_draws = window_draws_max = 0;
     frames_60 = frames_30 = frames_20 = frames_slow = 0;
+    regular_presents = copied_presents = 0;
     bo_count = bo_bytes = bo_small = bo_medium = bo_large = bo_huge = bo_vram = bo_gart = 0;
     for (int i = 0; i < TOP_SIZES; ++i)
         top[i].size = top[i].count = 0;
 }
 
-void __wrap_SDL_GL_SwapWindow(SDL_Window *window)
+void mono_nx_frame_stats_swap(SDL_Window *window, bool copied)
 {
     uint64_t begin = armGetSystemTick();
     __real_SDL_GL_SwapWindow(window);
@@ -162,6 +168,10 @@ void __wrap_SDL_GL_SwapWindow(SDL_Window *window)
     uint64_t frame_draws = draws_now - draws_at_last_frame;
     draws_at_last_frame = draws_now;
     if (last_frame_end) {
+#if defined(MONO_NX_GC_TRACE)
+        // Queue a raw interval on the same tick clock as the GC pause records.
+        mono_nx_gc_trace_slow_frame(last_frame_end, end);
+#endif
         uint64_t frame = end - last_frame_end;
         double ms = MS(frame);
         frame_sum += frame;
@@ -174,6 +184,13 @@ void __wrap_SDL_GL_SwapWindow(SDL_Window *window)
         else ++frames_slow;
         ++frames;
         ++total_frames;
+        if (copied) {
+            ++copied_presents;
+            ++total_copied;
+        } else {
+            ++regular_presents;
+            ++total_regular;
+        }
     }
     last_frame_end = end;
     if (end - window_start >= REPORT_TICKS)

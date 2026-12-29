@@ -26,8 +26,8 @@ import re
 import shutil
 from pathlib import Path
 
-# TMLContentManager.TryFixFileCasings (tModLoader v2026.07.3.0,
-# patches/tModLoader/Terraria/ModLoader/Engine/TMLContentManager.cs).
+# TMLContentManager.TryFixFileCasings (tModLoader v2026.10.3.1 and v2026.07.3.0 list it the
+# same; patches/tModLoader/Terraria/ModLoader/Engine/TMLContentManager.cs).
 PROBLEMATIC_ASSETS = (
     'Images/NPC_517.xnb',
     'Images/Gore_240.xnb',
@@ -37,7 +37,7 @@ PROBLEMATIC_ASSETS = (
     'Images/Tiles_650.xnb',
     'Images/Item_2648.xnb',
 )
-CONSOLE_DLLS = ('tModLoader.dll', 'FNA.dll', 'NxCrypto.dll', 'TerrariaHooks.dll')
+CONSOLE_DLLS = ('tModLoader.dll', 'FNA.dll', 'NxCrypto.dll', 'NxPerformance.dll', 'TerrariaHooks.dll')
 CORELIB = 'System.Private.CoreLib.dll'
 CORELIB_DEST = 'mono/lib_net9.0/' + CORELIB
 

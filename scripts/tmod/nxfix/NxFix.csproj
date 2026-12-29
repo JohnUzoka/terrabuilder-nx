@@ -4,8 +4,10 @@
     <TargetFramework>net9.0</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <PerformanceSourceDir Condition="'$(PerformanceSourceDir)' == ''">../../performance</PerformanceSourceDir>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="$(PerformanceSourceDir)/*.cs" />
     <Reference Include="Mono.Cecil">
       <HintPath>$(CecilPath)</HintPath>
     </Reference>

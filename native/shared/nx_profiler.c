@@ -16,7 +16,7 @@
 //   pc/lr/frames are offsets from code_start (= ELF addresses); 0xffffffff = outside the code.
 //   frames: the innermost INNER_FRAMES and outermost OUTER_FRAMES return addresses found.
 //   flags: 1 = stack deeper than the copy, 2 = pc outside the code, 4 = middle frames elided,
-//          8 = a registered extra thread (not the main thread).
+//          8 = a registered extra thread (not the main thread); bits 4-7 = its slot (0-15).
 // Every 10 s the log gets an NX_PROF line (samples, failures, pause cost, stack depth).
 
 #include "nx_profiler.h"
@@ -58,7 +58,11 @@ size_t nx_profiler_scan(const uint64_t *words, size_t count, uint64_t code_start
 #include <io_util.h>
 
 #define PROF_PATH "/mono/prof.bin"
-#define INTERVAL_NS 2500000ull
+// 20 Hz: a 525 s session writes about 1-2 MB of samples instead of 249 MB at 400 Hz.
+// The Switch's file service cannot stream a large prof.bin off the SD card (its HTTP
+// reader dies past ~25 MB), so the capture has to stay small enough to download whole.
+// 20 Hz still gives ~5,000 samples for an in-world window, enough for self-time shares.
+#define INTERVAL_NS 50000000ull
 #define STACK_COPY_BYTES (96 * 1024)
 #define SCAN_FRAMES 512
 #define INNER_FRAMES 40
@@ -79,7 +83,9 @@ static volatile bool prof_stop;
 static bool prof_running;
 static FILE *prof_file;
 static Handle main_thread;
-#define MAX_EXTRA_THREADS 8
+// Slot numbers go in flags bits 4-7.
+#define MAX_EXTRA_THREADS 16
+_Static_assert(MAX_EXTRA_THREADS <= 16, "slot must fit flags bits 4-7");
 static volatile Handle extra_threads[MAX_EXTRA_THREADS];
 // The extra thread being sampled right now (0 between samples); nx_profiler_remove_thread waits
 // for it to change.
@@ -210,7 +216,7 @@ static void profiler_worker(void *arg)
             // then reads sampling_now, so one side always sees the other.
             __atomic_store_n(&sampling_now, thread, __ATOMIC_SEQ_CST);
             if (__atomic_load_n(&extra_threads[i], __ATOMIC_SEQ_CST) == thread)
-                sample_once(thread, 8);
+                sample_once(thread, (uint16_t)(8 | i << 4));
             __atomic_store_n(&sampling_now, 0, __ATOMIC_RELEASE);
         }
         if (main_failures > 100) {

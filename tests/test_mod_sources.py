@@ -1,7 +1,8 @@
-"""Mod selection rules of the guided build and the tModLoader version gate for .tmod packages."""
+"""Mod selection rules of the guided build, the tModLoader version gate for .tmod packages, and the variant key's compile-policy sensitivity."""
 import unittest
+from pathlib import Path
 
-from scripts.tmod.tmod_file import loader_version_problem
+from scripts.tmod.tmod_file import PORT_LOADER_VERSION, loader_version_problem
 from terrabuilder_pkg.installer import ModChoice
 
 
@@ -18,8 +19,11 @@ class LoaderVersionTests(unittest.TestCase):
             self.assertIsNone(loader_version_problem(version), version)
 
     def test_packages_for_newer_releases_are_refused(self):
-        self.assertIn("newer", loader_version_problem("2026.8.3.0"))
-        self.assertIn("newer", loader_version_problem("2027.1.0.0"))
+        # The gate compares against the pinned PORT_LOADER_VERSION, so name versions relative to it.
+        port_year, port_month = PORT_LOADER_VERSION.split(".")[:2]
+        self.assertIn("newer", loader_version_problem(f"{int(port_year) + 1}.1.0.0"))
+        same_year_next_month = f"{port_year}.{int(port_month) + 1}.0.0"
+        self.assertIn("newer", loader_version_problem(same_year_next_month))
 
     def test_packages_from_before_144_stable_are_refused(self):
         for version in ("2023.3.84.9", "2022.9.47.1", "0.11.8.9"):
@@ -64,6 +68,33 @@ class ModChoiceTests(unittest.TestCase):
         self.assertIn("needs Missing, which is not available", choice.blocked["file:Orphan"])
         self.assertIn("needs Broken, which can't be used", choice.blocked["file:NeedsBroken"])
         self.assertIn("needs NeedsBroken", choice.blocked["file:NeedsNeedsBroken"])
+
+
+class VariantKeyTests(unittest.TestCase):
+    """The compile policy (skip_aot) changes the NRO's AOT objects but not a mod's package
+    bytes, so it must key the variant: build 41 re-used 39d's cached candidate because it
+    didn't, and shipped a byte-identical NRO after the flags flipped."""
+
+    @staticmethod
+    def _toolchain():
+        from terrabuilder_pkg.toolchain import Toolchain
+        names = ("sdk", "runtime", "aot-compiler", "framework-aot", "cecil", "dotnet",
+                 "mono-nx-native", "mesa", "native-deps", "tmod-runtime")
+        return Toolchain(Path("/toolchain"), {"components": {n: {"digest": "d"} for n in names}})
+
+    def test_skip_aot_flipping_rekeys_the_variant(self):
+        from terrabuilder_pkg.cli import tmod_variant_key
+        mods = ["FargowiltasSouls", "MagicStorage"]
+        def sources(skip):
+            return {m: {"kind": "git", "repo": f"repo/{m}", "commit": "c", "skip_aot": skip}
+                    for m in mods}
+        tc = self._toolchain()
+        base = Path("/workdir/base/basekey")
+        keys = {bool(skip): tmod_variant_key(base, mods, sources(skip), "profiler", tc)
+                for skip in (False, True)}
+        self.assertNotEqual(keys[False], keys[True])
+        # and the policy is stable: same inputs, same key
+        self.assertEqual(keys[False], tmod_variant_key(base, mods, sources(False), "profiler", tc))
 
 
 if __name__ == "__main__":

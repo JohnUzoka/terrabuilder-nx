@@ -1,0 +1,20 @@
+diff --git a/src/mono/mono/mini/mini.c b/src/mono/mono/mini/mini.c
+--- a/src/mono/mono/mini/mini.c
++++ b/src/mono/mono/mini/mini.c
+@@ -3663,8 +3663,14 @@ mini_method_compile (MonoMethod *method, guint32 opts, JitFlags flags, int parts, int
+ 		cfg->disable_ssa = TRUE;
+ 	}
+ 
+-	if (cfg->num_varinfo > 10000 && !cfg->llvm_only)
+-		/* Disable llvm for overly complex methods */
++	/*
++	 * Keep the resource guard for JIT compilation. LLVM AOT is an offline
++	 * operation and needs SSA even for large methods; disabling it here makes
++	 * the LLVM attempt fail with "SSA disabled." and silently retries with
++	 * the non-LLVM backend. Do not change the non-LLVM AOT optimization policy.
++	 */
++	if (cfg->num_varinfo > 10000 && !cfg->llvm_only &&
++		!(cfg->compile_aot && COMPILE_LLVM (cfg)))
+ 		cfg->disable_ssa = TRUE;
+ 
+ 	if (cfg->opt & MONO_OPT_LOOP) {

@@ -26,6 +26,10 @@
       "native/patches/mono-coop-managed-allocator.patch",
       "native/patches/mono-aot-alc-resolve.patch"
     ],
+    "aot_compiler_patches": [
+      "native/patches/mono-aot-large-method-ssa.patch"
+    ],
+    "_aot_compiler_patches_comment": "The published prebuilt bundle's aot-compiler is the 2026-10-31 build, which predates this patch: no Switch-measured build used it. A --from-source toolchain does include it.",
     "upstreamed_patches_do_not_apply": [
       "native/patches/mono-switch-table-data-memory.patch",
       "native/patches/runtime-release-sockets-console.patch"
@@ -46,7 +50,7 @@
 
   "native_deps": {
     "fna3d": { "repo": "https://github.com/FNA-XNA/FNA3D.git", "commit": "2c616bf8efd8bfbce288cb1fc7ca3677064c51d9" },
-    "faudio": { "repo": "https://github.com/FNA-XNA/FAudio.git", "commit": "41bfee955aa98c03ddb6f26e62a99afdf3c04237" },
+    "faudio": { "repo": "https://github.com/FNA-XNA/FAudio.git", "commit": "0c423758079863fc3044ba26dd00fc89c41f469e", "_comment": "26.11; 2026-12-23 from 41bfee95 (26.9.0): 26.9 contains the 5acd7526 resample-taps regression (FNA-XNA/FAudio#414, upstream fixes a3b49d63 + 2ead980b + ee018363); the Switch in-world audio-thread Data Abort in FAudio_INTERNAL_Convert_S16_To_F32_NEON matches that class." },
     "mojoshader": { "_comment": "Pinned transitively: FNA3D's own submodule reference at the commit above.", "repo": "https://github.com/icculus/mojoshader", "commit": "ad5dff84830c2863c841f4b1f4e3df78c705b383" }
   },
 

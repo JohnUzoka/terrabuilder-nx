@@ -3,9 +3,10 @@
 Runs on the host. Inputs: the base stage (--base-dir: romfs/, flat_libs/), the unpacked tModLoader
 release, the NxFix'd tModLoader.dll, scripts/tmod/base_modset.json, the toolchain's tmod-runtime,
 .NET SDK and Mono.Cecil. The C# tools are built once into --tools (scripts/tmod/base_dlls.py).
-The output variant folder must be fresh. Mod assemblies are tuned once first (mod_tuning: Debug-built
-mods' DisableOptimizations flag, Fargo's banner timer). Materialized mod methods are repacked and
-rescanned before final hook identities are baked; no assembly is changed after AOT compilation.
+The output variant folder must be fresh. Mod assemblies are tuned first (mod_tuning: Debug-built
+mods' DisableOptimizations flag, Fargo's banner timer, Luminance's stable byte-layer insertion).
+Materialized mod methods are repacked and rescanned before final hook identities are baked;
+no assembly is changed after AOT compilation.
 """
 import argparse
 import hashlib
@@ -15,7 +16,8 @@ import shutil
 import subprocess
 
 from base_dlls import build_tool, dotnet_env, tool_digest
-from tmod_file import extract_tmod_member, loader_version_problem, read_tmod_info, replace_tmod_member
+from tmod_file import (extract_tmod_member, loader_version_problem, read_tmod_info, replace_tmod_member,
+                       replace_tmod_members, strip_tmod_info_value)
 
 DETOUR = 'Libraries/monomod.runtimedetour/25.3.2/lib/net8.0/MonoMod.RuntimeDetour.dll'
 
@@ -41,9 +43,15 @@ def main():
     parser.add_argument('--game', type=Path, required=True,
                         help='NX/save-patched tModLoader.dll before any offline hook lowering')
     parser.add_argument('--interpret-hooks', action='store_true',
-                        help='leave TerrariaHooks.dll interpreted (not AOT). Its ~35 MiB of generated '
-                             'accessor/delegate code otherwise pushes large mod sets past the ±128 MiB '
-                             'CALL26 reach of the AOT method tables; hardware performance is unmeasured.')
+                        help='leave TerrariaHooks.dll fully interpreted: skip the hook-trim removal of '
+                             'unregistered On_/IL_ hook groups and keep the assembly out of the AOT list. '
+                             'Without this flag the groups are removed and the assembly is compiled '
+                             '(untrimmed, its plumbing overflows the ±128 MiB arm64 CALL26 reach).')
+    parser.add_argument('--bc7-min-bytes', type=int, default=64 * 1024,
+                        help='rewrite .rawimg textures of at least this many decoded bytes as BC7 (a quarter of '
+                             'the memory; scripts/tmod/texture_compress.py, NxFix patch 33). 0 keeps RGBA8.')
+    parser.add_argument('--bc7-min-psnr', type=float, default=40.0,
+                        help='a texture whose BC7 result decodes below this PSNR stays RGBA8')
     args = parser.parse_args()
     game = args.game.resolve()
     out = args.out.resolve()
@@ -84,9 +92,49 @@ def main():
     extracted = out / 'mod-inputs'
     logs = out / 'logs'
     for directory in (inputs, extracted, logs):
-        directory.mkdir(parents=True, exist_ok=False)
+        directory.mkdir(parents=True)
     modules = {}
     libraries = []
+    # Two packages of one set must not ship two images of one assembly identity (Mono AOT keys on
+    # it). Fargo's Souls 2.0 and FargoSeeds (Best of Both Worlds) each bundle their own build of
+    # StructureHelper.dll; both mods only call its Generator/Models API (structure data is an
+    # embedded resource of the owning package, found through the Mod argument), so one shared copy
+    # serves both. Ownership goes to the bundler that tModLoader sandboxes first — dependencies
+    # before dependents, then alphabetical — because each mod assembly links its bundled libraries
+    # at its own sandbox load, so the library must already be in the shared load context (Souls
+    # depends on FargoSeeds and loads after it; owning the copy there failed on hardware with
+    # "Failed to load AOT module 'FargoSeeds' ... a dependency cannot be found"). The others are
+    # rewritten so tModLoader loads that one: their Info dllReferences lose the name and their
+    # lib/<name>.dll member is dropped.
+    bundled = {}
+
+    def dependency_depth(name, path):
+        total = 0
+        for reference in packages[name]['info']['modReferences']:
+            dependency = reference.partition('@')[0]
+            if dependency in path:
+                raise ValueError(f'Mod dependency cycle: {dependency}')
+            total = max(total, 1 + dependency_depth(dependency, path | {dependency}))
+        return total
+
+    ordered = sorted(packages, key=lambda name: (dependency_depth(name, {name}), name))
+    for name in ordered:
+        package = packages[name]
+        for library in list(package['info']['dllReferences']):
+            if Path(library).name != library or not library.replace('.', '_').isidentifier():
+                raise ValueError(f'Invalid bundled library name: {library}')
+            if library in bundled:
+                info_data, _ = extract_tmod_member(package['source'], 'Info')
+                new_info = strip_tmod_info_value(info_data, 'dllReferences', library)
+                replace_tmod_members(package['source'], {'Info': new_info}, package['source'],
+                                     drop=['lib/' + library + '.dll'])
+                package['source_sha256'] = sha(package['source'])
+                package['info'] = read_tmod_info(package['source'])
+                if library in package['info']['dllReferences']:
+                    raise ValueError(f'Deduping {library} out of {name} left the reference in place')
+                print(f'SHARED {library}: {name} loads the copy bundled by {bundled[library]}', flush=True)
+            else:
+                bundled[library] = name
     for name, package in packages.items():
         staged = inputs / (name + '.tmod')
         shutil.copy2(package['source'], staged)
@@ -120,7 +168,8 @@ def main():
             raise RuntimeError(f'{label} failed ({result.returncode}); see {logs / (label + ".log")}')
         print('PASS ' + label, flush=True)
 
-    projects = {'scan': 'hook_scan', 'tune': 'mod_tuning', 'il': 'il_lowering', 'on': 'offline_hooks'}
+    projects = {'scan': 'hook_scan', 'tune': 'mod_tuning', 'il': 'il_lowering', 'on': 'offline_hooks',
+                'trim': 'hook_trim'}
     tools = {name: build_tool(project, dotnet=dotnet, cecil=args.cecil.resolve(), tools=args.tools.resolve(),
                               release=release)
              for name, project in projects.items()}
@@ -131,7 +180,14 @@ def main():
         run([dotnet, tools['scan'], hooks, game,
              *[entry['path'] for entry in modules.values()], '-o', inventory_path], label)
         inventory = json.loads(inventory_path.read_text())
-        if inventory['unsupported']:
+        # CONDITIONAL_CROSS_MOD sites target mods this set does not ship and are guarded, so they
+        # never register at runtime; the scanner keeps them out of the lowering dictionaries.
+        conditional = [u for u in inventory['unsupported'] if u['reason_code'] == 'CONDITIONAL_CROSS_MOD']
+        blocking = [u for u in inventory['unsupported'] if u['reason_code'] != 'CONDITIONAL_CROSS_MOD']
+        if conditional:
+            print(f"INFO: {len(conditional)} guarded cross-mod hook sites in "
+                  + ', '.join(sorted({u['mod'] for u in conditional})) + ' (targeted mods not in this set)')
+        if blocking:
             raise ValueError(f'Unsupported hooks: see {inventory_path}')
         for mod in inventory['mods']:
             entry = modules.get(Path(mod['dll']).name)
@@ -210,13 +266,38 @@ def main():
     combined = out / 'combined'
     run([dotnet, tools['on'], il_output / 'TerrariaHooks.dll', combined / 'TerrariaHooks.dll',
          il_output / 'tModLoader.dll', combined / 'tModLoader.dll', '--inventory', inventory,
-         '--detour-in', il_output / 'MonoMod.RuntimeDetour.dll', '--ref-dir', release, '--ref-dir', flat_libs],
+         '--detour-in', il_output / 'MonoMod.RuntimeDetour.dll', '--ref-dir', release,
+         '--ref-dir', stock_romfs, '--ref-dir', flat_libs],
         'lower-on-hooks')
+    # Remove the generated On_/IL_ hook groups this mod set never registers, so
+    # TerrariaHooks.dll can be AOT-compiled at all: the full assembly's 12+ MB of
+    # compiled plumbing overflows the arm64 CALL26 reach the image already uses up
+    # (see runbook builds 30/33).
+    hooks_trimmed = None
+    if not args.interpret_hooks:
+        hooks_trimmed = out / 'hook-trim' / 'TerrariaHooks.dll'
+        hooks_trimmed.parent.mkdir(parents=True, exist_ok=True)
+        run([dotnet, tools['trim'], combined / 'TerrariaHooks.dll', hooks_trimmed,
+             '--ref', combined / 'tModLoader.dll', '--ref', combined / 'MonoMod.RuntimeDetour.dll',
+             *sum([['--ref', entry['path']] for entry in modules.values()], []),
+             '--inventory', inventory],
+            'hook-trim')
+        config['aot_replacements'] = list(dict.fromkeys(
+            config.get('aot_replacements', []) + ['TerrariaHooks.dll']))
     for filename, entry in modules.items():
         exact, _ = extract_tmod_member(packages[entry['owner']]['staged'], entry['member'])
         if exact != entry['path'].read_bytes():
             raise ValueError('Final mod/package bytes drifted before AOT: ' + filename)
         shutil.copy2(entry['path'], inputs / filename)
+    textures = {}
+    if args.bc7_min_bytes:
+        from texture_compress import compress_package
+        for name, package in packages.items():
+            textures[name] = compress_package(package['staged'], package['staged'],
+                                              args.bc7_min_bytes, args.bc7_min_psnr)
+            print(f"{name}: {textures[name]['compressed']}/{textures[name]['images']} textures as BC7, "
+                  f"{textures[name]['decoded_bytes_before'] >> 20} MB -> {textures[name]['bc7_bytes_after'] >> 20} MB",
+                  flush=True)
     config.update(mod=args.primary, additional_mods=[name for name in packages if name != args.primary],
                   mod_libraries=libraries, label=args.label)
     for key in ('extra_aot', 'llvm_modules', 'compile_fna'):
@@ -229,14 +310,22 @@ def main():
     if not replacements['MonoMod.RuntimeDetour.dll']:
         raise ValueError('No runtime detour payload copies in the baseline')
     for filename in replacements:
-        # The patched System.Reflection.Metadata comes from tmod-runtime; the others are lowered here.
-        source = combined / filename if filename != 'System.Reflection.Metadata.dll' else args.tmod_runtime / filename
+        # The patched System.Reflection.Metadata comes from tmod-runtime; the others
+        # are lowered here, and TerrariaHooks.dll is additionally plumbing-stubbed.
+        if filename == 'System.Reflection.Metadata.dll':
+            source = args.tmod_runtime / filename
+        elif filename == 'TerrariaHooks.dll' and hooks_trimmed is not None:
+            source = hooks_trimmed
+        else:
+            source = combined / filename
         shutil.copy2(source, inputs / filename)
     shutil.copy2(combined / 'tModLoader.dll', inputs / 'tModLoader.dll')
     (inputs / 'modset.json').write_text(json.dumps(config, indent=2) + '\n')
     receipt = {'variant': out.name, 'base': str(args.base_dir.resolve()), 'config': str(args.config.resolve()),
                'script_sha256': sha(__file__),
                'interpret_hooks': args.interpret_hooks,
+               'hooks_trimmed': str(hooks_trimmed) if hooks_trimmed else None,
+               'bc7_min_bytes': args.bc7_min_bytes, 'bc7_min_psnr': args.bc7_min_psnr, 'textures': textures,
                'game': {'path': str(game), 'sha256': sha(game)},
                'hooks': {'path': str(hooks), 'sha256': sha(hooks)},
                'detour': {'path': str(detour), 'sha256': sha(detour)},

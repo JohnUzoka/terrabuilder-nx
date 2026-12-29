@@ -17,13 +17,17 @@ builds. It:
 
 ## Build facts
 
-- Installed loader: tModLoader `v2026.07.3.0` (tag commit `666f6996`) with the
-  user's Terraria 1.4.4.9 or 1.4.5.x content (validated builds used GOG
+- Installed loader: tModLoader `v2026.10.3.1` (tag commit `34c42cdbe34c`) with
+  the user's Terraria 1.4.4.9 or 1.4.5.x content (validated builds used GOG
   1.4.4.9). `prepare_modset.py` rejects mod packages built for
-  any other loader version. The local source checkout
+  any newer loader version. The local source checkout
   (`/home/john_uzoka/tModLoader-src`, MIT) tracks the newer `1.4.4` branch,
   which does not contain that tag. The tag has been fetched, so read installed
-  source with `git show v2026.07.3.0:<path>`.
+  source with `git show v2026.10.3.1:<path>`. The 2026.7-era hardware
+  measurements below were taken on the previous loader; after the bump to
+  2026.10 (needed for the Fargo 2.0 set) the shared-audio FNA hash changed
+  (the release FNA.dll itself differs), so audio needs re-verification on
+  hardware before the performance numbers are trusted again.
 - tModLoader builds compile their launcher from
   `scripts/tmod/launcher/main_tmod.c`, not `native/interpreter/source/main.c`,
   and link with `scripts/tmod/launcher/link-arguments.txt`.
@@ -43,7 +47,7 @@ builds. It:
   ```sh
   python3 -c 'from pathlib import Path; from scripts.tmod.base_dlls import build_base_dlls
   W = Path.home() / ".cache/terrabuilder"
-  print(build_base_dlls(W / "tmodloader/2026.7.3.0", Path("/tmp/dlls"), dotnet=W / "toolchain/dotnet/dotnet",
+  print(build_base_dlls(W / "tmodloader/2026.10.3.1", Path("/tmp/dlls"), dotnet=W / "toolchain/dotnet/dotnet",
                         cecil=W / "toolchain/cecil/Mono.Cecil.dll", tools=W / "tools"))'
   ```
 
@@ -78,7 +82,7 @@ The debug and profiler profiles collect:
   `SDL_GL_SwapWindow`. Mesa's GL thread is finished before each swap, so this
   includes waiting for that worker as well as for the GPU and presentation.
 - `NX_GC` every 5 s: minor and major collection counts and times.
-- `--profile profiler` samples the main thread at 400 Hz into `/mono/prof.bin` (format in `native/shared/nx_profiler.c`).
+- `--profile profiler` samples the main thread at 20 Hz into `/mono/prof.bin` (format in `native/shared/nx_profiler.c`).
   Mesa's GL worker registers itself; its samples carry flag 8. tModLoader's
   Switch launcher also creates its game thread through a large-stack `pthread`;
   profiler builds register pthread-created threads because the libnx entry
@@ -94,9 +98,13 @@ The debug and profiler profiles collect:
 
   For tModLoader that thread choice is wrong both ways: `--thread main` is the
   libnx entry thread, 100% `svcWaitProcessWideKeyAtomic` while it waits for the
-  game thread, and `--thread extra` mixes every registered thread because
-  `nx_profiler.c` writes no slot bits. Extract the game thread (the first
-  registered extra thread) and analyze that file as the main thread:
+  game thread, and `--thread extra` mixes every registered thread. Profiles
+  record each extra thread's slot (0-15) in flag bits 4-7; earlier profiles had
+  no slot bits and at most 8 extra threads, so short-lived thread-pool work such
+  as the autosave's player save was often not sampled. `analyze_prof.py` does
+  not read the slot bits yet: filter samples on `(flags >> 4) & 15` to keep one
+  thread, or extract the game thread (the first registered extra thread) and
+  analyze that file as the main thread:
   `nx-port-research/tools/split_thread.py prof.bin game.bin 1 Game_Tick <syms>
   <map>`. Even then about 90% of game-thread samples lose their middle frames
   (56-frame cap), so the Draw/Update phase split undercounts and inclusive
@@ -111,6 +119,24 @@ The debug and profiler profiles collect:
   Ryujinx's BSD service throws on the game's AF_UNIX socket request and the
   emulator reaches its memory cap before the title creates a frame. This is
   not evidence about Switch graphics cost.
+
+Two harness facts settled on 2026-12-27:
+
+- **The emulator cannot drive tModLoader's menus.** Ryujinx runs `--no-gui`, so
+  there is no X window: `xwd -root` yields no image and `xdotool` finds no
+  window to focus (no `keys.txt` entry in any prior run ever reported one). The
+  `cmd` file's `shot`/`click` therefore do nothing useful in tModLoader runs,
+  and `--input-profile-1 bh` maps only pad buttons to host keys, which is how
+  `-skipselect` works. Anything needing aimable UI - Manage Mods toggles, the
+  Reload Mods button, opening a mod's window (MagicStorage, RecipeBrowser) - is
+  console-only. The 13-mod reload cycle is not emulatable; run 46 already
+  settled the mechanism on hardware (eleven mods toggled, reloaded in 187 s).
+- **A build's tmods belong to that build.** Booting the 13-mod NRO over the
+  five-mod build's packages aborted at 550 s: `Failed to load AOT module
+  'Daybreak' while running in aot-only mode: doesn't match assembly` followed
+  by the `NX_FATAL_DIAG` abort. Hook trimming is variant-specific, so an NRO
+  upload must carry its own variant's `.tmod` set (verified by hash before the
+  card write, and again after: `sha256sum` both sides).
 
 Plus+Minus toggles the on-screen FPS counter in tModLoader builds (see
 "Withdrawn" below), but read fps from `NX_FPS`, which also has frame times.
@@ -804,15 +830,200 @@ redraws tiles, walls and black every frame), Quality = Low gains nothing (Auto i
 already at 0 in crowds), and Frame Skip Off raises fps but slows the game to
 about half speed in that scene.
 
+### Stock-clock experiments
+
+- **Next stock-clock CPU comparison.** Five settled `log91.txt` windows
+  averaged 4.93 ms per update and 14.08 ms per draw. If those costs carry
+  over at one draw per update, vanilla needs at least 2.34 ms back before
+  presentation to reach the 16.67 ms budget; the worst draw was 38.36 ms.
+  Compare White and Color on the same route with cache and cap off. Time
+  the tile and wall target refreshes before changing their cadence.
+  For Fargo, isolate the LLVM AI change with identical managed inputs and
+  mods. The old all-mod crowd profile predates that compiler and the sound
+  limit patch; it cannot tell us their remaining cost.
+
+- **Sound limits.** `SoundLimitPatch.cs` moves the pure `SoundStyle.IsTheSameAs`
+  predicate ahead of `ActiveSound.IsPlaying` in `SoundPlayer.Play_Inner`.
+  Only matching styles query live FAudio state. The original enumeration,
+  count, variant rerolls and stop/refuse decisions are unchanged. This does
+  not cache playback state or replace the separate sound-collector cadence;
+  the savings have not been measured on Switch.
+
+- **Oversized AI methods.** A verbose AOT probe identified `SSA disabled` in
+  `NPC.VanillaAI_Inner` and `Projectile.VanillaAI`. The compiler-only patch
+  leaves the JIT guard intact and moved both actual symbols to the LLVM sidecar.
+  The lowered `Player.Update` bodies have nested exception clauses and still
+  use Mono's native backend. Runtime benefit requires a hardware A/B.
+- **Major GC.** The stock collector already marks concurrently below the
+  soft limit; the governor forces serial collection above it. A two-worker
+  stop-the-world experiment built for ARM64, but Linux-x64 allocation stress
+  executed zero parallel marks and 88 serial fallbacks. Even after separating
+  setup from measurement, pinned nursery objects prevented safe eligibility.
+  The candidates retain the stock heap cap, soft limit and synchronous sweep.
+- **Lighting.** The opt-in worker runs audited blur and joins before publication;
+  it does not move `SceneMetrics`, nearby tile effects, or arbitrary mod code to
+  another thread. `SceneMetrics` touches live tiles and publishes gameplay state;
+  moving it requires a snapshot/publication design preserving that behavior.
+
 ## 2. Hook dispatch (`offline_hooks`): low priority
 
 After its first call, lowered dispatch does not allocate: the `orig` delegate
 is cached in a static field, chain links are created once, and the boxed chain
 index costs one unbox per link. The dispatch code and cloned original bodies
 are in `tModLoader.dll` and the handlers are in the mod assemblies; all are
-AOT-compiled. `--interpret-hooks` leaves `TerrariaHooks.dll` interpreted. That
-assembly defines the hook delegate types, so check in the profile whether
-their `Invoke` calls fall back to the interpreter.
+AOT-compiled. `TerrariaHooks.dll` was never in the compile list at all (the
+`--interpret-hooks` flag that documented this was itself a no-op:
+`base_modset.json` `aot_replacements` has been `[]` since the first commit),
+and a first full-AOT attempt failed: the object is 160 MB and the candidate
+link dies with `R_AARCH64_CALL26 relocation truncated to fit` - the image
+passes the ±128 MiB arm64 direct-call reach before ld finishes placing
+sections (build 30, 2026-12-25). So its delegate types' `Invoke` calls run in
+the interpreter (the ELF holds 150 AOT `LoweredILSlots.Invoke_Slot_*`
+wrappers - those live in `tModLoader.dll` - but zero compiled hook-delegate
+symbols), with interpreter entry trampolines allocating call info via
+`malloc` on every entry.
+
+That interpreter time IS the hook plumbing, proven on raw chains (2026-12-25,
+third pass): at 300.1 s, >=5 unbroken chains run `mono_interp_exec_method` ->
+`interp_entry_from_trampoline` -> a `wrapper_other_object___interp_lmf`
+wrapper -> `native_to_interp_trampoline` -> the AOT
+`TileDrawing.GetTileDrawData` -> AOT `DrawSingleTile`, i.e. the hook-chain
+delegate `Invoke` of the uncompiled `TerrariaHooks.dll` executes interpreted
+once per drawn tile. Daybreak's own code is innocent: its handler self-
+executes 0.5-0.6%, and `GetTileDrawData` sits on 19-21% of fresh-anchored
+game-thread stacks, 57-61% of that subtree innermost-interpreted. The earlier
+self-correction ("interpreted frames are value-type generic instantiations -
+Daybreak LINQ, `Enum.GetEnumInfo`, `MethodBaseInvoker`") described the hot
+*methods* correctly but the mechanism wrong: those instantiations are
+reached through the interpreted plumbing, mostly below the tile-drawing hook
+chain. Retail Switch has no JIT, so `MONO_AOT_MODE_INTERP` is mandatory and
+those instantiations have nowhere else to go. The fix is port-side:
+`hook_trim` (scripts/tmod/hook_trim) deletes the generated hook groups this build
+never registers - demand is the inventory's on_hooks (which key nested-class
+holders like `On_ItemDropRules.Conditions/FrostMoonDropGatingChance`), direct
+hook_/orig_/add_/remove_/Hook_ references from the lowered tModLoader and the
+mod DLLs, and the assembly's own Lowered detour factories; same-family plumbing
+links never demand. 223 of ~25.7k groups survive (0.75 MB instead of 9.7 MB,
+5.4k instead of 154k methods; DANGLING = 0 by a final token scan, and
+`LoweredHookRegistry::ClearModHooks` only names lowered groups, so its call
+sites survive). The undeleted groups keep their `hook_`/`orig_` nested delegate
+*typedefs* as methodless shells: Mono's AOT bakes raw typedef *row numbers*
+into every compiled assembly's external-type tokens, so deleting a typedef row
+renumbers every later row and the baked tokens fall out of bounds at class
+creation (`BadImageFormatException: Invalid typedef token`, mods auto-disabled -
+hardware run 16). Row numbers in the trimmed image must be stock-identical.
+A methodless `MulticastDelegate` shell segfaults `mono-aot-cross` (rc 139, no
+output, build 36), so shells are rebased to `System.Object`: nothing registers
+them (zero registrations is why the group was pruned) and external images bind
+them by row+name only. Rebased shells AOT in 25 s to 8.3 MB (stock image:
+6.5 min, 167.7 MB object; delete-trim crashed at runtime). The link constraint is the image's ±128 MiB CALL26 reach:
+in build 28's map the first `.data.rel.ro` table (Daybreak, the first AOT
+object) sat 125.0 MB above its `.text` targets, leaving only ~3 MB of image
+headroom. Object ladder (`object .text` / total): untrimmed 127 MB / 160 MB
+(build 30, ld died) > whole family 12.3 MB / 55 MB (build 33, tables land
+136.0 MB, 8.0 MB over cap) > group trim without nested holders 7.4 MB /
+20 MB (predicted 4.4 MB over cap; not linked) > owner/group trim 1.9 MB /
+7.7 MB (build 35 PASS: tables at 126.8 MB, 1.2 MB under cap). The native
+archives (libEGL, monosgen, ICU, SDL2, codecs, ~11 MB) were linked before the
+AOT objects but ld laid out `.text` in first-encounter order with ONE output
+`.text`, so their code landed between the AOT `.text` and the method tables and
+was inside every table's span. `build_tmod_modset_nro.py` now lists the AOT
+objects LAST on the link line (the archives' code moves out of the span; the
+archives repeat after them so AOT-demanded members still resolve): an offline
+relink of build 37's objects with the new order took Daybreak's span from
+126.76 MB (slack 1.24 MB) to 116.07 MB (slack 11.93 MB) with identical
+sections. The ceiling scales with total AOT `.text`: each added mod's objects
+sit above the earlier tables, and the first object's table spans (nearly) all
+of it. Measured 2026-12-27 on 8 QoL mods (RecipeBrowser, BossChecklist,
+WheresMyItems, CheatSheet, HEROsMod, SerousCommonLib, MagicStorage,
+AlchemistNPCLite): LLVM sidecars add 16.6 MB (MagicStorage 4.8), plain mono
+AOT adds 23.4 MB (MagicStorage plain 9.7 > LLVM 5.4) — a 13-mod set overflowed
+CALL26 with the mods compiled EITHER way (build 39b LLVM: 132.8 MB span;
+39c plain: first table truncated). AOT-ing the QoL mods cannot fit; the set
+only links with them out of AOT entirely (`skip_aot_modules`, catalog
+`"skip_aot": true`): Mono JITs them from the .tmod, which runs 44-46 already
+showed works for this set. Build 39d links at Daybreak span 116.22 MB (slack
+11.78 MB) — the interpreted mods add nothing to the span. The lever for more
+mods is therefore which mods are AOT-ed (per-frame gameplay code: LLVM),
+not more hook trimming or `-mlong-call`-style veneers.
+
+Hardware A/B of the split (same 39d NRO, `enabled.json` flips only; run 19
+five mods 40.3 med, run 20 seven small interpreted 14-19 med, run 18 all
+eight interpreted 8 med): MagicStorage interpreted costs ~70 ms/frame.
+Build 42 (tmodcli-632c7b081cb0, twelve mods, HEROsMod dropped) AOTs the
+hook-heavy QoL four (MagicStorage+BossChecklist+RecipeBrowser+SerousCommonLib
+= 9.8 MB of the 11.78 MB slack; worst table 127.20/128, slack 0.80 MB) and
+interprets the three measured 0-hook mods (CheatSheet, WheresMyItems,
+AlchemistNPCLite, ~free). Run 21 (that NRO, extra_present off): ~26-30 fps
+crowds, ~40 near-idle - MagicStorage costs ~15-20 ms/frame even NATIVE, so
+its cost is its own per-frame UI work, not the interpreter. AOT-vs-interpret
+is therefore a builder choice, not a build-time constant: the CLI exposes
+--interpret-mods/--aot-mods, prints per-mod measured costs (MOD_COMPILE_NOTES),
+and the catalog carries the default split. extra_present (`render_fps=31`,
+"30 FPS + Extra Present"; run 21 t=578-786 s): halves fps (~12-15, swap_ms/s
+~25 vs 200+) while submitting almost nothing (15 of 2775 frames had a safe
+early copy) - keep it off in game, experimental.
+`prepare_modset.py` puts `TerrariaHooks.dll` in `aot_replacements` whenever
+trimming is on; `--interpret-hooks` opts out of both.
+
+IL edit size is not the 2.0 regression either (measured 2026-12-25, Mono.Cecil
+diff of all 53 edited methods vs the base assembly): total body growth is
++1,050 B over 388,624 B (x1.0027); no HOT method grows more than 1.06x, and
+`Main.DoDraw` shrank. What the edits insert is dispatch: 101 added cross-
+assembly `TerrariaHooks.LoweredILSlots::Invoke_Slot_*` call sites (80 distinct
+slots) inside per-tile and per-entity loops. The inserted `TileWalkProfile`
+probe pairs cost nothing when disabled (`_NXPerfTileOpStart` returns 0 behind
+one static bool; the 2026-12-25 profiles show no probe self time).
+
+Where the Fargo 2.0 frame goes (revised 2026-12-25, second pass; runs 13
+and 14, 63,470 and 6,608 busy game-thread samples). The first pass of this
+section attributed 11-12% to Daybreak's `On_TileDrawing.GetTileDrawData`
+hook and 9-10% to `Item.SetDefaults` storms. Both numbers were wrong: they
+came from inclusive windows over scanned chains, and the same stale-return
+trap as run 44. Gated to samples with a live `DoUpdate`/`DoDraw` anchor in
+the chain, Daybreak hook code appears on 0.0% of stacks (its self time is
+0.5-0.6%), and `Item.SetDefaults` inclusive falls to 0.3% with ~1-2% self
+via `GlobalType.NewInstance`. The corrected charge-once innermost split,
+stable across both runs:
+
+| Bucket | run 13 | run 14 |
+| --- | --- | --- |
+| tModLoader vanilla game code (self) | 33% | 35% |
+| Mono interpreter (self, incl. entry trampolines) | 11% | 11% |
+| runtime glue (IMT/delegate/TLS/arg marshalling/AOT wrappers) | 23% | 24% |
+| LINQ + collections | 5% | 5% |
+| GC, alloc, memcpy | 4% | 3% |
+| tML loader machinery (GlobalLoaderUtils/GlobalHookList/GetInstance) | 4% | 3% |
+| mod code (Souls 3-4.5%, Fargowiltas 2%, Daybreak 0.5%) | 7% | 7% |
+| reflection | 1.7% | 1.5% |
+| FNA submit + syscalls | 5% | 5% |
+
+What 2.0 adds over the 1.x set is not a mod's own code (mods self-execute
+for only ~7%; in the 1.x run 44 profile Souls 1.x self-executed ~0.5% at a
+higher frame rate): it is the interpreter tax (11% vs 0.7%) and the call
+machinery around it (glue, marshalling, LINQ iterators, reflection),
+together about 20 percentage points of game-thread time - about 3 ms of
+each 60 Hz update, which matches the 9.3 vs ~5 ms update delta.
+
+This build updates at a fixed 60 Hz and draws at most once per two updates,
+so a drawn frame holds two or more updates. Per-frame milliseconds are not
+comparable with the 1.x runs, which drew about once per update. The user
+reported normal game speed in these sessions (choppy, not slow motion), so
+updates held 60 per second. With the game thread busy 98-99.5% of the time,
+60 x update + fps x draw = busy time per second. Splitting samples by their
+outermost Update or Draw frame (2% unclassified) gives one update about
+9.2 ms and one draw 36-39 ms; the two runs agree, and the totals come to
+978-995 ms per second. Updates take 550 ms of every second before anything
+is drawn: 1 ms saved per update frees 60 ms per second, 1 ms saved per draw
+only 12. The copied second present (`render_fps=30`, `extra_present=true`)
+never fired (`copied=0`): it needs a frame to finish early. An earlier
+projection on these samples - 15-16 fps without the Daybreak tile hook, 15
+without the item-creation storm, 19-20 without both - is retracted: those
+windows sit on the stale-return inclusive counts above, and the storms were
+0.3%. What the samples do bound: deleting every interpreter, glue, and GC
+sample outright still leaves only 18.4-19.4 fps, because the compiled code
+around them is not free. Reaching the 30 fps cap would need 60U + 30D <=
+1000 ms, for example a 17 ms draw at a 7.8 ms update.
 
 The Fargo's Souls set registers 52 method hooks, 2 IL edits (applied at build
 time), and 4 runtime detours (`inventory-2.json`). Hooks that run every frame
@@ -959,11 +1170,65 @@ to 76.8 MHz (masseffect-nx measured 3-4 fps).
 
 ## 5. Interpreter optimizations: only if the profile shows interpreter time
 
-Known interpreted code: `TerrariaHooks.dll`, plus methods that failed AOT (28
+Known interpreted code: methods that failed AOT (28
 in `tModLoader.dll` and 49 in FNA; the logs do not name them).
+`TerrariaHooks.dll` is interpreted in every build: it cannot be AOT-compiled
+(see section 2: 160 MB object, `R_AARCH64_CALL26` overflow at link). In the
+Fargo 2.0 runs the interpreter took 11% of busy game-thread samples. Its
+entries came from `TileDrawing.GetTileDrawData` (46-51%, Daybreak's hook),
+`RuntimeType.CreateInstanceMono` (14-16%, global-instance creation),
+`PlayerDrawHelper.SetShaderForData` (3-8%) and Daybreak's `ToDictionary`
+(6-7%).
 Super-instructions and tiering stay disabled after an earlier Switch crash;
 isolate that crash before enabling either. For tModLoader, the options live in
 `scripts/tmod/launcher/main_tmod.c`.
+
+In the Fargo's Souls profiler run of 2026-11-30 (stock clocks, trace off,
+90 s of in-world play), the interpreter's self time was 0.3% of game-thread
+samples. Interpreter entry frames appeared in about half of the scanned stacks,
+but scanned frames include stale return addresses (the same inclusive table
+puts `_malloc_r` at 100%), so that count does not measure interpreter cost.
+Interpreted code mattered during the autosave instead: `BackupIO` archiving
+(Ionic.Zip) ran in the interpreter, and interpreter entry trampolines
+allocate call info with `malloc` on every call, which adds to newlib's global
+lock contention (`docs/testing.md`).
+
+## BC7 mod textures (Fargo's Souls 2.0 memory)
+
+Hardware runs 10 and 11 (Souls 2.0 + Fargowiltas, FargoSeeds, FargowiltasMusic, Daybreak) died in
+the world at 95% newlib use: run 10 at a 120 KB `memalign` with 85 MB free in ~20,000 fragments,
+run 11 (heap split 590 -> 620, libnx side 1,870 MB) four minutes into the world at a 7.3 MB
+render-target allocation with the same 85 MB free in ~19,800 fragments. `held_mb=27` showed
+Mesa's slab caches are not the occupant. The packages decode to 529 MB of RGBA8 textures against
+272 MB for the 11-mod set that ran (Souls 1.x had 219 MB of its own; 2.0 has 2,691 images
+decoding to 495 MB, 119 over 1 MB totalling 318 MB), and the newlib peak of the 11-mod run was
+1,496 MB of 1,886 MB.
+
+Measured on every Souls 2.0 texture (2,691, `/tmp/bc7test`, etcpak, error = largest per-channel
+difference after blending): lossless channel reduction and dedupe 495 -> 423 MB; BC7 everything
+124 MB, 47.2 dB, 0.08% of pixels off by more than 8/255; DXT5 the same size at 30.8 dB (6% over 8);
+BC1/BC4 mixes 62-72 MB but 5-68% of pixels off, so pixel art and transparency suffer. BC7 only on
+textures of 64 KB or more leaves 139 MB (3.6x). Packages: 520 MB -> 130 MB of images over the five
+mods (Souls 465 -> 117, Fargowiltas 30 -> 7.4).
+
+Implementation: `scripts/tmod/texture_compress.py` rewrites `.rawimg` members of at least 64 KB
+decoded as version 2 (`<i32 2><i32 w><i32 h><i32 length>` + BC7 blocks of the padded image; the
+texture keeps its real size, so frames, origins and scale are unchanged), unless the decoded BC7
+is below 40 dB PSNR (12 Souls textures, 10 MB: the Moonlord tentacle resprites and a few
+pixel-art sprites). NxFix patch 33 (`TextureFormatPatch.cs`) makes `ImageIO.ReadRaw` accept
+version 2 and `RawImgReader.FromStream` create `new Texture2D(device, w, h, false,
+SurfaceFormat.Bc7EXT)` through `RawImgReader.NxCreate`; version 1 is unchanged. FNA's
+`Texture2D.SetData` passes the whole array length to FNA3D and only checks w*h bytes, so
+dimensions that are not multiples of 4 (302 of the 686 converted Souls textures) need no FNA
+change. The hardware reports OpenGL 4.3 Mesa 20.1 on NV120, which requires
+`ARB_texture_compression_bptc`. No code in tModLoader, ReLogic or the five mods reads asset
+textures back (`GetData` appears only in CaptureCamera's screenshots).
+
+Expected saving, corrected: the 495 MB is every texture in the package, not what is resident (tModLoader
+loads many mod textures only when first requested). Ryujinx run f2p (all five mods, BC7) held 1,483 MB
+of newlib at world entry against 1,577-1,582 MB in hardware runs 10 and 11, about 95 MB less, not
+the 390 MB the package totals suggest. Whether the console gets the same saving is the hardware
+run's question; the emulator is not a measure of the newlib arena.
 
 ## Withdrawn: vanilla-only input paths
 

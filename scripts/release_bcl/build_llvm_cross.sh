@@ -1,10 +1,19 @@
 #!/bin/bash
-# Experiment: LLVM-enabled libnx-arm64 mono-aot-cross (feasibility for plan step 4).
-# Follows mono-nx notes/writeup.md: (1) offsets header with the Switch toolchain,
-# (2) linux-x64 cross compiler with the host toolchain -- here plus MonoAOTEnableLLVM.
-# Runs INSIDE localhost/monobuild:local, /build = ~/.cache/terraria-switch-build.
+# LLVM-enabled libnx-arm64 mono-aot-cross, run inside monobuild-llvm.
+# /build/runtime-llvm is a dedicated checkout; /work is this repository (read-only).
+# Generate target offsets first, then build the linux-x64 host compiler with LLVM.
 set -euo pipefail
 cd /build/runtime-llvm
+# Apply the compiler-only fix even for manual rebuilds. Refuse an unknown source
+# shape instead of producing another compiler that silently falls back on hot methods.
+AOT_PATCH=${TERRABUILDER_MONO_AOT_PATCH:-/work/native/patches/mono-aot-large-method-ssa.patch}
+if [ ! -f "$AOT_PATCH" ]; then
+  echo "Missing $AOT_PATCH; mount terrabuilder-nx at /work or set TERRABUILDER_MONO_AOT_PATCH" >&2
+  exit 1
+fi
+if ! git apply --reverse --check "$AOT_PATCH" 2>/dev/null; then
+  git apply "$AOT_PATCH"
+fi
 export ICU_NX_INSTALL_DIR=/mono-nx/icu/libnx
 export NUGET_PACKAGES=${NUGET_PACKAGES:-/build/nuget-packages}
 if [ -n "${TERRABUILDER_CA_BUNDLE:-}" ]; then

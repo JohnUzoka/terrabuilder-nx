@@ -47,7 +47,11 @@ def windows_path(path: Path) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-HELP_HINT = "If you need help, send the Output/logs folder."
+def help_lines(workdir: Path, checks: list[dict] | None = None) -> list[str]:
+    """Save the bug report zip after a failure; the lines say which one file to send."""
+    from terrabuilder_pkg import report  # it imports this module
+    with ui.Spinner("Saving a report for bug reports"):
+        return report.help_lines(workdir, checks)
 
 
 def describe_setup(workdir: Path) -> list[str]:
@@ -61,14 +65,19 @@ def describe_setup(workdir: Path) -> list[str]:
             f"python: {sys.version.split()[0]}", f"work directory: {workdir}"]
 
 
-def write_check_log(checks: list[dict], workdir: Path) -> Path:
-    """Save a failed machine check, with the engine's own report, as Output/logs/<stamp>-check.log."""
-    log = OUT_DIR / "logs" / f"{datetime.datetime.now().strftime('%Y-%m-%d_%H%M%S')}-check.log"
-    lines = [*describe_setup(workdir), ""]
-    lines += [f"{'ok  ' if c['ok'] else 'FAIL'} {c['name']}: {c['detail']}" for c in checks]
+def check_lines(checks: list[dict]) -> list[str]:
+    """Machine checks as a log shows them, with the container engine's own report."""
+    lines = [f"{'ok  ' if c['ok'] else 'FAIL'} {c['name']}: {c['detail']}" for c in checks]
     report = next((c.get("report") for c in checks if c.get("report")), "")
     if report:
         lines += ["", "container engine info:", *("  " + line for line in report.splitlines()[:100])]
+    return lines
+
+
+def write_check_log(checks: list[dict], workdir: Path) -> Path:
+    """Save a failed machine check, with the engine's own report, as Output/logs/<stamp>-check.log."""
+    log = OUT_DIR / "logs" / f"{datetime.datetime.now().strftime('%Y-%m-%d_%H%M%S')}-check.log"
+    lines = [*describe_setup(workdir), "", *check_lines(checks)]
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text("\n".join(lines) + "\n")
     return log
@@ -99,7 +108,8 @@ def run_logged(heading: str, log_name: str, failure: str, workdir: Path,
     if not ok:
         ui.write("\n" + ui.red(ui.bold(f"{failure}: ")) + error + "\n\n" + ui.dim("  Last lines of the log:") + "\n")
         ui.write("".join(ui.dim("    " + ui.clip(line, ui.size()[0] - 6)) + "\n" for line in progress.tail(15)))
-        ui.write(f"\n  Full log: {log}\n  {HELP_HINT}\n")
+        ui.write(f"\n  Full log: {log}\n")
+        ui.write("".join(f"  {line}\n" for line in help_lines(workdir)))
         return None
     return result, took, log
 
@@ -206,7 +216,7 @@ def find_mod_files() -> tuple[list[dict], list[str]]:
 def check_mod_file(mod: dict, files: dict[str, dict], dlls: Path, release: Path, workdir: Path,
                    tc: tclib.Toolchain) -> None:
     """Set mod["problem"] when the build cannot use the package, and mod["report"] with what the
-    hook scanner found: hook counts and members that tModLoader 2026.7.3.0 no longer has. `dlls`
+    hook scanner found: hook counts and members that the pinned tModLoader no longer has. `dlls`
     is the tModLoader patch stage (cli.tmod_dlls_stage) of `release`: the scan reads its
     TerrariaHooks.dll and NxFix'd tModLoader.dll, the assemblies the build lowers hooks against."""
     problem = loader_version_problem(mod["loader_version"])
@@ -254,9 +264,14 @@ def check_mod_file(mod: dict, files: dict[str, dict], dlls: Path, release: Path,
             inventory = json.loads(inventory_path.read_text())
             def mine(entries):
                 return sum(1 for e in entries if any(r.get("mod") in own for r in e.get("registrations", [])))
+            # CONDITIONAL_CROSS_MOD sites target other mods and are guarded (never register), like
+            # the mod-set build treats them; they are reported but never a problem here.
             result = {"on_hooks": mine(inventory["on_hooks"]), "il_hooks": mine(inventory["il_hooks"]),
                       "detours": mine(inventory["runtime_detours"]),
-                      "unsupported": [u for u in inventory["unsupported"] if u["mod"] in own],
+                      "unsupported": [u for u in inventory["unsupported"]
+                                      if u["mod"] in own and u["reason_code"] != "CONDITIONAL_CROSS_MOD"],
+                      "conditional": sum(1 for u in inventory["unsupported"]
+                                         if u["mod"] in own and u["reason_code"] == "CONDITIONAL_CROSS_MOD"),
                       "missing": [m for m in inventory.get("missing_members", []) if m["mod"] in own]}
         shutil.rmtree(folder, ignore_errors=True)
         record.write_text(json.dumps(result, indent=2) + "\n")
@@ -264,6 +279,9 @@ def check_mod_file(mod: dict, files: dict[str, dict], dlls: Path, release: Path,
         mod["problem"] = "the hook check failed: " + result["error"]
         return
     lines = [f"{result['on_hooks']} On hooks, {result['il_hooks']} IL hooks, {result['detours']} runtime detours."]
+    if result.get("conditional"):
+        lines.append(f"{result['conditional']} hook registrations target other mods and stay inactive "
+                     "when those mods are absent.")
     if result["unsupported"]:
         codes = sorted({u["reason_code"] for u in result["unsupported"]})
         mod["problem"] = f"{len(result['unsupported'])} hook registrations can't be converted ({', '.join(codes)})"
@@ -511,7 +529,8 @@ class Wizard:
             fixable = all(c["name"] == "toolchain" or c["name"].startswith("image ") for c in failed)
             if set_up or not fixable:
                 lines += ["", "  Fix the items marked " + ui.FAIL + "; docs/BUILDING.md has the setup steps.",
-                          f"  These results are saved in {shown(log)}. {HELP_HINT}"]
+                          f"  These results are saved in {shown(log)}.",
+                          *("  " + line for line in help_lines(self.workdir, checks))]
                 ui.screen("This computer can't build yet", lines, {"enter": "exit"})
                 return False
             fixes = []
@@ -633,9 +652,17 @@ class Wizard:
             status = "tested on Switch" if source.get("tested") else "experimental"
             spdx = source.get("spdx_license", "")
             short = "no license" if spdx in ("", "NOASSERTION", "NONE") else spdx
-            return (f"{source['version']} · {short} · {status}",
-                    f"License: {source['license']}. {source.get('notes', '')} "
-                    f"Source: {source['repo']} at {source['commit'][:10]}.")
+            cost = cli.MOD_COMPILE_COSTS.get(source["id"], {}).get("cost", "")
+            how = ("interpreted" if source.get("skip_aot") else "compiled")
+            note = f"{source['version']} · {short} · {status} · {how}"
+            # ui.menu shows only the first 4 detail lines: the compile choice leads, license/source follow.
+            detail = ""
+            if cost:
+                detail += (f"Runs {how}. {cost} Press a to build it "
+                           f"{'compiled' if source.get('skip_aot') else 'interpreted'} instead. ")
+            detail += (f"License: {source['license']}. {source.get('notes', '')} "
+                       f"Source: {source['repo']} at {source['commit'][:10]}.")
+            return (note, detail)
         if source["kind"] == "git":
             return (f"{source['version']} · {source['license']}",
                     f"Source: {source['repo']} at {source['commit'][:10]}"
@@ -664,7 +691,8 @@ class Wizard:
 
         items = self.mod_items()
         event, key, self.mods_focus = ui.menu("Step 2 of 3 · Choose mods", items, intro=intro, on_toggle=on_toggle,
-                                              keys={"d": "remove GitHub mod"}, focus=self.mods_focus)
+                                              keys={"d": "remove GitHub mod", "a": "compiled / interpreted"},
+                                              focus=self.mods_focus)
         focus = self.mods_focus
         if event == "back":
             return "target"
@@ -686,6 +714,16 @@ class Wizard:
             else:
                 self.flash = "Only mods added from GitHub can be removed here."
             return "mods"
+        if event == "key" and key == "a":
+            source = self.choice.entries.get(focus)
+            if source is not None and source["kind"] == "catalog" and source["id"] in cli.MOD_COMPILE_COSTS:
+                source["skip_aot"] = not source.get("skip_aot", False)
+                self.flash = (f"{source['display_name']} now runs "
+                              + ("interpreted (free, slower when hot)." if source["skip_aot"]
+                                 else "compiled (fast, uses NRO size)."))
+            else:
+                self.flash = "Only curated mods with a measured size have a compiled/interpreted choice."
+            return "mods"
         return "summary"
 
     def step_summary(self) -> str:
@@ -702,6 +740,13 @@ class Wizard:
                       f"  {ui.bold('Content    ')} Terraria {self.content['version']} from {shown(self.content['content'])}",
                       f"  {ui.bold('Mods       ')} " + (shown_mods[0] if shown_mods else "none")]
             lines += [f"               {name}" for name in shown_mods[1:]]
+            used = cli.aot_reach_used_mib(mods, sources)
+            if any(not sources[m].get("skip_aot") for m in mods if m in cli.MOD_COMPILE_COSTS):
+                mark = ui.red if used > cli.AOT_REACH_SLACK_MIB else str
+                lines.append(f"  {ui.bold('Mods size  ')} " + mark(
+                    f"{used:.1f} of ~{cli.AOT_REACH_SLACK_MIB} MiB of size budget"
+                    + (" - too big, won't link; press a on a mod in the list to make it interpreted"
+                       if used > cli.AOT_REACH_SLACK_MIB else "")))
             lines += [f"  {ui.bold('Time       ')} about an hour the first time; later builds reuse unchanged steps"]
             out = OUT_DIR / f"tModLoader{cli.profile_suffix(self.profile)}"
         lines += [f"  {ui.bold('Build type ')} {PROFILES[self.profile]}",

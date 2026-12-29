@@ -118,6 +118,16 @@ public class HookRegistration
     [JsonPropertyName("detour_method")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DetourMethod { get; set; }
+
+    /// <summary>
+    /// Cecil FullName of the IL manipulator this registration passes (IL hooks only). Multiple mods
+    /// can IL-hook one method with different manipulators (Fargo set: UIWorldCreation.BuildPage is
+    /// hooked by FargoSeeds and FargowiltasSouls); the entry-level manipulator keeps only the first,
+    /// so stacked edits need the identity per registration.
+    /// </summary>
+    [JsonPropertyName("manipulator")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Manipulator { get; set; }
 }
 
 public class OnHookEntry
