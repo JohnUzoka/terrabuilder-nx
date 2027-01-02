@@ -1,0 +1,6 @@
+*** Begin Patch
+*** Update File: Common/Systems/PotionBagSystem.cs
+@@
+-        Item item = new(type);
++        Item item = ContentSamples.ItemsByType[type]; // read-only; runs for every inventory and bank slot on every update
+*** End Patch

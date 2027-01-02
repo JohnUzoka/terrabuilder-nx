@@ -932,37 +932,49 @@ objects LAST on the link line (the archives' code moves out of the span; the
 archives repeat after them so AOT-demanded members still resolve): an offline
 relink of build 37's objects with the new order took Daybreak's span from
 126.76 MB (slack 1.24 MB) to 116.07 MB (slack 11.93 MB) with identical
-sections. The ceiling scales with total AOT `.text`: each added mod's objects
-sit above the earlier tables, and the first object's table spans (nearly) all
-of it. Measured 2026-12-27 on 8 QoL mods (RecipeBrowser, BossChecklist,
+sections. With every table after all code, that ceiling still scaled with total
+AOT `.text`: the eight utility mods (RecipeBrowser, BossChecklist,
 WheresMyItems, CheatSheet, HEROsMod, SerousCommonLib, MagicStorage,
-AlchemistNPCLite): LLVM sidecars add 16.6 MB (MagicStorage 4.8), plain mono
-AOT adds 23.4 MB (MagicStorage plain 9.7 > LLVM 5.4) — a 13-mod set overflowed
-CALL26 with the mods compiled EITHER way (build 39b LLVM: 132.8 MB span;
-39c plain: first table truncated). AOT-ing the QoL mods cannot fit; the set
-only links with them out of AOT entirely (`skip_aot_modules`, catalog
-`"skip_aot": true`): Mono JITs them from the .tmod, which runs 44-46 already
-showed works for this set. Build 39d links at Daybreak span 116.22 MB (slack
-11.78 MB) — the interpreted mods add nothing to the span. The lever for more
-mods is therefore which mods are AOT-ed (per-frame gameplay code: LLVM),
-not more hook trimming or `-mlong-call`-style veneers.
+AlchemistNPCLite) add 16.6 MB with LLVM and overflowed it (build 39b, 132.8 MB).
 
-Hardware A/B of the split (same 39d NRO, `enabled.json` flips only; run 19
-five mods 40.3 med, run 20 seven small interpreted 14-19 med, run 18 all
-eight interpreted 8 med): MagicStorage interpreted costs ~70 ms/frame.
-Build 42 (tmodcli-632c7b081cb0, twelve mods, HEROsMod dropped) AOTs the
-hook-heavy QoL four (MagicStorage+BossChecklist+RecipeBrowser+SerousCommonLib
-= 9.8 MB of the 11.78 MB slack; worst table 127.20/128, slack 0.80 MB) and
-interprets the three measured 0-hook mods (CheatSheet, WheresMyItems,
-AlchemistNPCLite, ~free). Run 21 (that NRO, extra_present off): ~26-30 fps
-crowds, ~40 near-idle - MagicStorage costs ~15-20 ms/frame even NATIVE, so
-its cost is its own per-frame UI work, not the interpreter. AOT-vs-interpret
-is therefore a builder choice, not a build-time constant: the CLI exposes
---interpret-mods/--aot-mods, prints per-mod measured costs (MOD_COMPILE_NOTES),
-and the catalog carries the default split. extra_present (`render_fps=31`,
-"30 FPS + Extra Present"; run 21 t=578-786 s): halves fps (~12-15, swap_ms/s
-~25 vs 200+) while submitting almost nothing (15 of 2775 frames had a safe
-early copy) - keep it off in game, experimental.
+**Split layout (2027-01-02, `scripts/tmod/launcher/aot-layout.ld`).** The tables
+now sit inside the code segment, after every module's `.text` except
+tModLoader.dll's (36 MB, the largest), which follows them. Each side has its own
+128 MiB. Relinking build 42's objects this way left all 416,586 table entries
+resolving to the same symbols. With all twelve mods compiled the farthest table
+is about 96 MB from its code, so roughly 31 MB is free, and every mod compiles
+by default. A table out of reach still fails the link. `--interpret-mods` leaves
+named mods uncompiled by choice.
+
+**Utility mod costs (runs 22-25, 2027-01-02).** Twelve mods, Healthy Ring, White
+lighting, 60 FPS mode, standing still on the surface through day and night (a few
+night enemies, no boss or crowd), every run from the same saves. Runs 23-25 were
+about 8 minutes in-world, run 22 was 30:
+
+| Run | Build | fps (median per minute) | Frames over 50 ms |
+| --- | --- | --- | --- |
+| 22 | 42: CheatSheet, WheresMyItems, AlchemistNPCLite interpreted | 26-27 | 11-12% |
+| 23 | 42 without MagicStorage and SerousCommonLib | 28-30 | 11% |
+| 24 | every mod compiled, split layout | 36-38 | 0.3% |
+| 25 | 24 plus the Fargowiltas potion patch, clean build | 38-43 | 0-0.3% (0.9% in the first minute) |
+
+- CheatSheet was the cost, not MagicStorage. Its `LightHackGlobalWall` overrides
+  `GlobalWall.ModifyLight`, which runs for every scanned wall tile even with the
+  tool off. Interpreted, the wall and tile light scan took 9.3 ms a frame,
+  bunched into the lighting-cycle frames (the 100 ms hitches); compiled, 0.7 ms.
+- MagicStorage with its library costs at most about 3 ms a frame (run 23 against
+  22), 0.3 ms of it in its own code. The earlier "15-20 ms even native" here
+  compared different mod sets and blamed the remainder on it; it was wrong.
+- "No per-frame hooks" (`inventory-2.json`) only counts detours. It does not see
+  `Global*` overrides, so it does not show that a mod is free to interpret.
+- Fargowiltas' `PotionBagSystem.TryApplyBuff` created an `Item` for every
+  inventory slot on every update, running every mod's `SetDefaults`. The recorded
+  patch reads `ContentSamples.ItemsByType` instead: 2.4 ms a frame in run 24, 0.1
+  in run 25. It was the largest single cost left; the profile is flat after it.
+
+extra_present (`render_fps=31`, "30 FPS + Extra Present"; run 21 t=578-786 s)
+halves fps (~12-15, swap_ms/s ~25 vs 200+) while submitting almost nothing (15
+of 2775 frames had a safe early copy): keep it off in game, experimental.
 `prepare_modset.py` puts `TerrariaHooks.dll` in `aot_replacements` whenever
 trimming is on; `--interpret-hooks` opts out of both.
 
