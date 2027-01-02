@@ -652,14 +652,13 @@ class Wizard:
             status = "tested on Switch" if source.get("tested") else "experimental"
             spdx = source.get("spdx_license", "")
             short = "no license" if spdx in ("", "NOASSERTION", "NONE") else spdx
-            cost = cli.MOD_COMPILE_COSTS.get(source["id"], {}).get("cost", "")
             how = ("interpreted" if source.get("skip_aot") else "compiled")
             note = f"{source['version']} · {short} · {status} · {how}"
             # ui.menu shows only the first 4 detail lines: the compile choice leads, license/source follow.
             detail = ""
-            if cost:
-                detail += (f"Runs {how}. {cost} Press a to build it "
-                           f"{'compiled' if source.get('skip_aot') else 'interpreted'} instead. ")
+            if source["id"] not in cli.GAMEPLAY_MODS:
+                detail += (f"Runs {how}. {cli.MOD_COSTS.get(source['id'], '')} Press a to build it "
+                           f"{'compiled' if source.get('skip_aot') else 'interpreted'} instead. ").replace("  ", " ")
             detail += (f"License: {source['license']}. {source.get('notes', '')} "
                        f"Source: {source['repo']} at {source['commit'][:10]}.")
             return (note, detail)
@@ -716,13 +715,13 @@ class Wizard:
             return "mods"
         if event == "key" and key == "a":
             source = self.choice.entries.get(focus)
-            if source is not None and source["kind"] == "catalog" and source["id"] in cli.MOD_COMPILE_COSTS:
+            if source is not None and source["kind"] == "catalog" and source["id"] not in cli.GAMEPLAY_MODS:
                 source["skip_aot"] = not source.get("skip_aot", False)
                 self.flash = (f"{source['display_name']} now runs "
-                              + ("interpreted (free, slower when hot)." if source["skip_aot"]
-                                 else "compiled (fast, uses NRO size)."))
+                              + ("interpreted (builds faster, plays slower)." if source["skip_aot"]
+                                 else "compiled (plays fastest)."))
             else:
-                self.flash = "Only curated mods with a measured size have a compiled/interpreted choice."
+                self.flash = "Only curated utility mods have a compiled/interpreted choice."
             return "mods"
         return "summary"
 
@@ -740,13 +739,6 @@ class Wizard:
                       f"  {ui.bold('Content    ')} Terraria {self.content['version']} from {shown(self.content['content'])}",
                       f"  {ui.bold('Mods       ')} " + (shown_mods[0] if shown_mods else "none")]
             lines += [f"               {name}" for name in shown_mods[1:]]
-            used = cli.aot_reach_used_mib(mods, sources)
-            if any(not sources[m].get("skip_aot") for m in mods if m in cli.MOD_COMPILE_COSTS):
-                mark = ui.red if used > cli.AOT_REACH_SLACK_MIB else str
-                lines.append(f"  {ui.bold('Mods size  ')} " + mark(
-                    f"{used:.1f} of ~{cli.AOT_REACH_SLACK_MIB} MiB of size budget"
-                    + (" - too big, won't link; press a on a mod in the list to make it interpreted"
-                       if used > cli.AOT_REACH_SLACK_MIB else "")))
             lines += [f"  {ui.bold('Time       ')} about an hour the first time; later builds reuse unchanged steps"]
             out = OUT_DIR / f"tModLoader{cli.profile_suffix(self.profile)}"
         lines += [f"  {ui.bold('Build type ')} {PROFILES[self.profile]}",

@@ -46,9 +46,10 @@
       "license": "Not declared (source-available)",
       "spdx_license": "NOASSERTION",
       "dependencies": [],
+      "patches": ["Fargowiltas-3.4.0.1-potion-buff-sample-item.patch"],
       "tested": true,
       "build_requirements": [".NET 10 SDK", "Tomat.Terraria.ModLoader.Sdk 2.1.3 (NuGet)"],
-      "notes": "Pinned to the Fargo-Team master commit whose build.txt reports version 3.4.0.1; Fargo's Souls 2.0 requires modReferences Fargowiltas@3.3.6."
+      "notes": "Pinned to the Fargo-Team master commit whose build.txt reports version 3.4.0.1; Fargo's Souls 2.0 requires modReferences Fargowiltas@3.3.6. A recorded patch reads the sample item for the potion buff check instead of creating an item per inventory slot on every update (2.7 ms a frame on Switch)."
     },
     {
       "id": "FargoSeeds",
@@ -114,7 +115,6 @@
     {
       "id": "RecipeBrowser",
       "name": "RecipeBrowser",
-      "skip_aot": false,
       "display_name": "Recipe Browser",
       "version": "0.12.0.3",
       "repo": "https://github.com/JavidPack/RecipeBrowser.git",
@@ -130,7 +130,6 @@
     {
       "id": "BossChecklist",
       "name": "BossChecklist",
-      "skip_aot": false,
       "display_name": "Boss Checklist",
       "version": "2.2.4",
       "repo": "https://github.com/JavidPack/BossChecklist.git",
@@ -146,7 +145,6 @@
     {
       "id": "WheresMyItems",
       "name": "WheresMyItems",
-      "skip_aot": true,
       "display_name": "Where's My Items",
       "version": "0.8",
       "repo": "https://github.com/JavidPack/WheresMyItems.git",
@@ -162,7 +160,6 @@
     {
       "id": "CheatSheet",
       "name": "CheatSheet",
-      "skip_aot": true,
       "display_name": "Cheat Sheet",
       "version": "0.7.8.1",
       "repo": "https://github.com/JavidPack/CheatSheet.git",
@@ -178,7 +175,6 @@
     {
       "id": "HEROsMod",
       "name": "HEROsMod",
-      "skip_aot": true,
       "display_name": "HERO's Mod",
       "version": "0.4.18.1",
       "repo": "https://github.com/JavidPack/HEROsMod.git",
@@ -194,7 +190,6 @@
     {
       "id": "SerousCommonLib",
       "name": "SerousCommonLib",
-      "skip_aot": false,
       "display_name": "Serous Common Library",
       "version": "1.0.6.2",
       "repo": "https://github.com/absoluteAquarian/SerousCommonLib.git",
@@ -211,7 +206,6 @@
     {
       "id": "MagicStorage",
       "name": "MagicStorage",
-      "skip_aot": false,
       "display_name": "Magic Storage",
       "version": "0.7.0.11",
       "repo": "https://github.com/blushiemagic/MagicStorage.git",
@@ -228,7 +222,6 @@
     {
       "id": "AlchemistNPCLite",
       "name": "AlchemistNPCLite",
-      "skip_aot": true,
       "display_name": "AlchemistNPC Lite",
       "version": "1.9.9",
       "repo": "https://github.com/VVV101/AlchemistNPCLite.git",

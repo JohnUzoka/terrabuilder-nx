@@ -170,10 +170,7 @@ compiled = ['tModLoader.dll', 'FNA.dll']
 compiled.extend(aot_replacements)
 compiled.extend(extra_aot)
 compiled.extend(external_members.keys())
-# skip_aot_modules ship as plain interpreted assemblies inside their .tmod (the launcher's
-# Mono JITs them; runs 44-46 prove QoL mods work interpreted). Every AOT .text MiB counts
-# against the 128 MiB CALL26 reach; a 2.6-9.7 MiB UI mod is not worth pushing the first
-# method table out of range.
+# skip_aot_modules ship as plain interpreted assemblies inside their .tmod (a per-mod user choice).
 compiled = [name for name in compiled if name not in skip_aot_modules]
 assert set(llvm_modules) <= set(compiled), 'llvm_modules must not name skipped modules'
 assert len(compiled) == len(set(compiled)), 'Duplicate compiled assembly'
@@ -425,7 +422,8 @@ if native_config.get('saltynx_fps'):
 launcher_config = config['launcher_objects']
 assert set(launcher_config) <= {'manifest', 'extra_objects'}, 'Unknown launcher_objects key'
 launcher_manifest = json.loads(Path(launcher_config['manifest']).read_text())
-shutil.copy2('/work/native/interpreter/aot-method-tables.ld', NATIVE / 'aot-method-tables.ld')
+# The specs file loads $TOPDIR/aot-method-tables.ld.
+shutil.copy2(SCRIPTS / 'launcher/aot-layout.ld', NATIVE / 'aot-method-tables.ld')
 sidecars = sorted(AOT.glob('*-llvm.o'))
 if sidecars:
     # Mono's LLVM output keeps absolute pointers in .rodata; a PIE NRO relocates them at load,
@@ -472,13 +470,10 @@ for sidecar in sidecars:
     # Each sidecar directly follows its module object; the verifier maps tables by name order.
     owner = str(AOT / sidecar.name.replace('-llvm.o', '.o'))
     aot_objects.insert(aot_objects.index(owner) + 1, str(sidecar))
-# ld lays out .text in first-encounter order and keeps ONE output .text, so anything
-# between the first AOT object and its method table costs CALL26 reach: in build 37 the
-# archives' ~11 MB (libEGL, monosgen, ICU, SDL2, codecs) sat in that span and left 1.24 MB
-# of slack. Listing the archives before the AOT objects moves their code out of the span
-# (~11 MB slack); the archives are repeated after them so symbols only the AOT objects
-# demand (system native shims, ICU members) still resolve - the repeat pass pulls only
-# members the first pass missed, a fraction of the size.
+# ld lays out .text in first-encounter order. The archives come before the AOT objects so their
+# ~11 MB (libEGL, monosgen, ICU, SDL2, codecs) stays out of the span between the first AOT object
+# and the method tables (launcher/aot-layout.ld), and again after them for symbols only the AOT
+# objects demand (system native shims, ICU members): the repeat pulls only the missing members.
 libraries.pop(index)
 libraries = libraries + aot_objects + libraries
 candidate = NATIVE / 'candidate'

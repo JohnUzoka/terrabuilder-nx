@@ -610,7 +610,8 @@ def dependency_closed_mods(selected: list[str], sources: dict[str, dict]) -> lis
     return ordered
 
 
-def parse_mod_flags(value: str | None, catalog: dict[str, dict]) -> list[str]:
+def parse_mod_names(value: str | None, catalog: dict[str, dict]) -> list[str]:
+    """The mods a comma-separated flag names, without their dependencies."""
     if value is None:
         return []
     if value.strip().lower() in ("", "none", "no-mods", "no mods"):
@@ -623,66 +624,33 @@ def parse_mod_flags(value: str | None, catalog: dict[str, dict]) -> list[str]:
         if not key:
             raise SystemExit(f"unknown mod {item}; available: " + ", ".join(sorted(catalog)))
         selected.append(key)
-    return dependency_closed_mods(selected, catalog)
+    return selected
 
 
-# Measured on hardware 2026-12-27/28 (Fargo 2.0 set, profiler builds). `mib` is the mod's LLVM
-# object .text, which counts 1:1 against the 128 MiB CALL26 call reach every AOT assembly in one
-# NRO shares (the Fargo 2.0 set plus framework leaves ~11.8 MiB of it). `hooks` is per-frame hook
-# registrations (inventory-2.json), the driver of how much interpreted hurts. `cost` is the
-# per-frame cost in crowds, measured AOT and interpreted.
-MOD_COMPILE_COSTS = {
-    "MagicStorage": {"mib": 4.82, "hooks": 31, "cost": "heavy: ~15-20 ms/frame even compiled (its storage UI hooks run every update); ~70 ms interpreted. Leave it out of big mod sets if you want frames."},
-    "BossChecklist": {"mib": 1.88, "hooks": 3, "cost": "moderate: 3 per-frame hooks."},
-    "RecipeBrowser": {"mib": 1.73, "hooks": 2, "cost": "light: 1 per-frame hook plus 1 detour."},
-    "SerousCommonLib": {"mib": 1.37, "hooks": 1, "cost": "MagicStorage's library: compile it the same way as MagicStorage."},
-    "HEROsMod": {"mib": 1.61, "hooks": 2, "cost": "light-moderate: 2 per-frame hooks."},
-    "CheatSheet": {"mib": 1.39, "hooks": 0, "cost": "light: no per-frame hooks (info panels only) - costs nothing interpreted, so it can stay out of the way of the size limit."},
-    "AlchemistNPCLite": {"mib": 1.35, "hooks": 0, "cost": "light: no per-frame hooks (shops only) - fine interpreted."},
-    "WheresMyItems": {"mib": 0.91, "hooks": 0, "cost": "light: no per-frame hooks - fine interpreted."},
+def parse_mod_flags(value: str | None, catalog: dict[str, dict]) -> list[str]:
+    return dependency_closed_mods(parse_mod_names(value, catalog), catalog)
+
+
+# Frame cost of curated mods on a Switch Lite at stock clocks (docs/tmodloader-optimization-runbook.md,
+# runs 22-24: the Fargo 2.0 set plus seven utility mods, standing on the surface).
+MOD_COSTS = {
+    "MagicStorage": "About 3 ms a frame with its library, Serous Common Library.",
+    "CheatSheet": "Keep it compiled: its light tool runs for every wall tile even while it is off, "
+                  "about 8 ms a frame when interpreted.",
 }
-
-# What the Fargo 2.0 set plus framework leaves of the 128 MiB reach (build 39d/42 linker maps).
-AOT_REACH_SLACK_MIB = 11.8
-
-
-def mod_compile_lines(mods: list[str], sources: dict[str, dict]) -> list[str]:
-    """One line per selected non-gameplay mod: how it compiles and what it costs."""
-    lines = []
-    for mod in sorted(mods):
-        if mod in GAMEPLAY_MODS or sources[mod].get("library_only"):
-            continue
-        how = "interpreted" if sources[mod].get("skip_aot") else "compiled"
-        cost = MOD_COMPILE_COSTS.get(mod, {}).get("cost", "")
-        lines.append(f"  {mod:18} {how:11}" + (f"  - {cost}" if cost else ""))
-    return lines
-
-
-def aot_reach_used_mib(mods: list[str], sources: dict[str, dict]) -> float:
-    """LLVM object MiB the selected mods would add to the shared call reach."""
-    return sum(MOD_COMPILE_COSTS[m]["mib"] for m in mods
-               if m in MOD_COMPILE_COSTS and not sources[m].get("skip_aot"))
-
 
 GAMEPLAY_MODS = {"Fargowiltas", "FargoSeeds", "FargowiltasMusic", "Daybreak", "FargowiltasSouls", "StructureHelper"}
 
 
 def say_mod_compile_policy(mods: list[str], sources: dict[str, dict]) -> None:
-    """Print how each selected non-gameplay mod compiles and what it costs, so the
-    compiled-vs-interpreted trade-off is visible before the build, not after a slow game."""
-    if not any(m not in GAMEPLAY_MODS for m in mods):
+    """Print how each selected utility mod runs and what it is known to cost, before the build."""
+    shown = [m for m in sorted(mods) if m not in GAMEPLAY_MODS and not sources[m].get("library_only")]
+    if not shown:
         return
-    print("Mod compile policy (compiled = fastest, but every MiB of a mod's code uses up the fixed "
-          "call reach one NRO has; interpreted = free, runs ~5-10x slower when hot):")
-    print("\n".join(mod_compile_lines(mods, sources)))
-    used = aot_reach_used_mib(mods, sources)
-    if used > AOT_REACH_SLACK_MIB:
-        print(f"  WARNING: these mods need {used:.1f} MiB of the ~{AOT_REACH_SLACK_MIB} MiB of call reach "
-              "left after the game assemblies. The build will fail at link - interpret one or more of the "
-              "bigger ones (--interpret-mods, or press a in the guided mod list).")
-    elif any(sources[m].get("skip_aot") for m in mods if m in MOD_COMPILE_COSTS):
-        print(f"  Overrides: --interpret-mods A,B / --aot-mods C,D "
-              f"(these mods use {used:.1f} of ~{AOT_REACH_SLACK_MIB} MiB; over that the build won't link).")
+    print("Utility mods (compiled is fastest; --interpret-mods A,B skips compiling a mod, and it runs slower):")
+    for mod in shown:
+        how = "interpreted" if sources[mod].get("skip_aot") else "compiled"
+        print(f"  {mod:18} {how:11}" + (f"  {MOD_COSTS[mod]}" if mod in MOD_COSTS else ""))
 
 
 def source_identity(source: dict) -> str:
@@ -704,6 +672,7 @@ def tmod_variant_key(base: Path, mods: list[str], sources: dict[str, dict], prof
     for source in (
         ROOT / "scripts/tmod/launcher/main_tmod.c",
         ROOT / "scripts/tmod/launcher/link-arguments.txt",
+        ROOT / "scripts/tmod/launcher/aot-layout.ld",
         ROOT / "scripts/tmod/launcher/frame_stats.c",
         ROOT / "scripts/tmod/launcher/gc_trace.c",
         ROOT / "scripts/tmod/launcher/gc_trace.h",
@@ -868,8 +837,9 @@ def build_mod_sources(tmod_dir: Path, mods: list[str], workdir: Path, sources: d
     built_mods = [m for m in mods if sources[m]["kind"] != "file"]
     if not built_mods:
         return None
+    # "pinned-loader": packages cached before TmlVersion was pinned may target a newer tModLoader.
     cache_key = hashlib.sha256(
-        (sha256(tmod_dir / "tModLoader.dll") + "\n"
+        ("pinned-loader\n" + sha256(tmod_dir / "tModLoader.dll") + "\n"
          + "\n".join(f"{m}:{source_identity(sources[m])}" for m in built_mods)).encode()
     ).hexdigest()[:12]
     packages = workdir / "tmod" / "packages" / cache_key
@@ -932,11 +902,12 @@ def build_mod_sources(tmod_dir: Path, mods: list[str], workdir: Path, sources: d
                "-v", f"{tc.path('sdk')}:/mono-nx:ro",
                "-w", "/tb/" + mod_root.relative_to(workdir).as_posix(),
                BUILD_IMAGE]
-        # The ModLoader SDK writes its loader-version alias props (which decide the tModLoader
-        # PackageReference) during restore, but imports them at project evaluation: one cold
-        # `dotnet build` compiles with no tModLoader references at all. Restore first, then build.
-        restore = [*cmd, "restore", f"{name}.csproj"]
-        build = [*cmd, "build", f"{name}.csproj", "-c", "Debug", f"-p:tMLSteamPath=/tml/",
+        # The ModLoader SDK references the newest stable tModLoader unless TmlVersion names one, and
+        # packages built against a newer loader than this port's are refused. Restore first: the SDK
+        # writes props during restore that it imports at project evaluation.
+        loader = f"-p:TmlVersion={TMOD_RELEASE['version']}"
+        restore = [*cmd, "restore", f"{name}.csproj", loader]
+        build = [*cmd, "build", f"{name}.csproj", "-c", "Debug", loader, f"-p:tMLSteamPath=/tml/",
                  "-p:TreatWarningsAsErrors=false", "-p:NoWarn=0619",
                  "-p:DebugType=none", "-p:DebugSymbols=false",
                  "-p:GenerateTargetFrameworkAttribute=false",
@@ -1133,11 +1104,7 @@ def seed_tmod_input(out: Path, mods: list[str], staged: Path | None, sources: di
              "--game", str(dlls / "tModLoader.dll")])
         config = json.loads((inputs / "modset.json").read_text())
         for mod_name in packaged:
-            # Catalog mods can opt out of AOT entirely ("skip_aot": true): Mono JITs them from
-            # the .tmod at runtime, the way runs 44-46 ran the QoL set. Every AOT .text MiB
-            # counts 1:1 against the 128 MiB CALL26 reach between the first AOT object and its
-            # method table; the 8 QoL mods cost 16.6 MiB with LLVM and 23.4 MiB plain, and the
-            # 13-mod link overflowed both. UI mods stay fast enough interpreted.
+            # skip_aot: the user asked for this mod interpreted (Mono runs it from the .tmod).
             if sources[mod_name].get("skip_aot"):
                 continue
             llvm_modules.add(mod_name + ".dll")
@@ -1309,13 +1276,9 @@ def build(args: argparse.Namespace) -> int:
         # A curated mod is built from its pinned source; other names come from .tmod files in Mods/.
         sources = {**{source["id"]: source for source in files}, **curated_mod_catalog()}
         mods = parse_mod_flags(args.mods, sources)
-        # Compile-policy overrides: --interpret-mods ships those mods as interpreted IL inside
-        # their .tmod (zero NRO text, ~5-10x slower when hot); --aot-mods compiles them with
-        # LLVM. Both keep the mod's package bytes identical, so they only re-key the variant.
-        for name in parse_mod_flags(args.interpret_mods, sources):
+        # Interpreted mods stay IL inside their .tmod; the package bytes are the same either way.
+        for name in parse_mod_names(args.interpret_mods, sources):
             sources[name]["skip_aot"] = True
-        for name in parse_mod_flags(args.aot_mods, sources):
-            sources[name]["skip_aot"] = False
         say_mod_compile_policy(mods, sources)
         tmod_dir = Path(args.game_dir).expanduser().resolve() if args.game_dir else ensure_tmodloader_release(workdir)
         terraria = Path(args.terraria).expanduser().resolve() if args.terraria else DEFAULT_TERRARIA
@@ -1555,7 +1518,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd")
     d = sub.add_parser("doctor"); d.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); d.set_defaults(func=doctor)
     t = sub.add_parser("toolchain"); t.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); t.add_argument("toolcmd", nargs="?", choices=["status", "verify", "pack"], default="status", help="pack: write the toolchain as the release asset --bundle installs"); t.add_argument("--from-source", action="store_true", help="build the toolchain from the pinned public sources in toolchain.lock.json (hours; see docs/BUILDING.md)"); t.add_argument("--bundle", nargs="?", const="", metavar="ARCHIVE", help="install the pinned prebuilt toolchain (downloaded, or ARCHIVE: a local copy of the release asset) and build the container image"); t.add_argument("--replace", action="store_true", help="with --from-source or --bundle, swap the new toolchain into <workdir>/toolchain, backing up the previous one"); t.add_argument("--out", type=Path, default=DEFAULT_OUT, help="pack: output folder (default: Output/)"); t.set_defaults(func=toolchain_command)
-    b = sub.add_parser("build", help="non-interactive build for scripts"); b.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); b.add_argument("--target", choices=["vanilla", "tmodloader"], required=True); b.add_argument("--game-dir", help="vanilla: a clean GOG Terraria 1.4.5.8 game folder; tmodloader: a tModLoader 2026.10.3.1 folder (default: downloaded from GitHub)"); b.add_argument("--mods", help="comma-separated tModLoader mods: curated ones, or the names of .tmod files in Mods/; 'none' for none"); b.add_argument("--interpret-mods", help="comma-separated mods from --mods to ship interpreted (Mono runs them from the .tmod): zero NRO size cost, ~5-10x slower when hot; the build prints measured per-mod costs"); b.add_argument("--aot-mods", help="comma-separated mods from --mods to compile with LLVM AOT, overriding the catalog policy: fastest, but every MiB of code eats the NRO's fixed call reach and too many big AOT mods fail to link"); b.add_argument("--terraria", help="tmodloader: a folder holding a Terraria 1.4.4.9 or 1.4.5.x install, whose Content/ the build uses (default: Terraria/ next to this script)"); b.add_argument("--out", help="output root (default: Output/ next to this script)"); b.add_argument("--profile", choices=["release", "debug", "profiler"], default="release"); b.add_argument("--debug-diagnostics", action="store_const", const="debug", dest="profile", help="alias for --profile debug"); b.set_defaults(func=build)
+    b = sub.add_parser("build", help="non-interactive build for scripts"); b.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); b.add_argument("--target", choices=["vanilla", "tmodloader"], required=True); b.add_argument("--game-dir", help="vanilla: a clean GOG Terraria 1.4.5.8 game folder; tmodloader: a tModLoader 2026.10.3.1 folder (default: downloaded from GitHub)"); b.add_argument("--mods", help="comma-separated tModLoader mods: curated ones, or the names of .tmod files in Mods/; 'none' for none"); b.add_argument("--interpret-mods", help="comma-separated mods from --mods to leave uncompiled: the build is shorter and those mods run slower"); b.add_argument("--terraria", help="tmodloader: a folder holding a Terraria 1.4.4.9 or 1.4.5.x install, whose Content/ the build uses (default: Terraria/ next to this script)"); b.add_argument("--out", help="output root (default: Output/ next to this script)"); b.add_argument("--profile", choices=["release", "debug", "profiler"], default="release"); b.add_argument("--debug-diagnostics", action="store_const", const="debug", dest="profile", help="alias for --profile debug"); b.set_defaults(func=build)
     c = sub.add_parser("compare"); c.add_argument("--out"); c.set_defaults(func=compare)
     r = sub.add_parser("report", help="save Output/terrabuilder-report-<time>.zip: the logs and this computer's details, the one file to send with a bug report"); r.add_argument("--workdir", type=Path, default=DEFAULT_WORKDIR); r.add_argument("--out", help="folder for the zip (default: Output/ next to this script)"); r.set_defaults(func=lambda a: __import__("terrabuilder_pkg.report", fromlist=["main"]).main(a))
     args = p.parse_args(argv)
